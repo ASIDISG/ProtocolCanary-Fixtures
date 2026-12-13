@@ -38,11 +38,14 @@ struct Vector {
 }
 
 fn seed_from_environment() -> Result<[u8; 32], String> {
-    let encoded = env::var("ML_DSA_VECTOR_SEED_HEX")
-        .map_err(|_| "ML_DSA_VECTOR_SEED_HEX must contain a 64-character test-only hex seed".to_string())?;
+    let encoded = env::var("ML_DSA_VECTOR_SEED_HEX").map_err(|_| {
+        "ML_DSA_VECTOR_SEED_HEX must contain a 64-character test-only hex seed".to_string()
+    })?;
     let decoded = hex::decode(encoded.trim())
         .map_err(|_| "ML_DSA_VECTOR_SEED_HEX is not valid hexadecimal".to_string())?;
-    decoded.try_into().map_err(|_| "ML_DSA_VECTOR_SEED_HEX must decode to exactly 32 bytes".to_string())
+    decoded
+        .try_into()
+        .map_err(|_| "ML_DSA_VECTOR_SEED_HEX must decode to exactly 32 bytes".to_string())
 }
 
 fn generate<P: MlDsaParams>(
@@ -58,27 +61,36 @@ fn generate<P: MlDsaParams>(
     let expanded = signing_key.expanded_key();
     let verifying_key = expanded.verifying_key();
 
-    let empty_context_signature = expanded.sign_deterministic(MESSAGE, &[])
+    let empty_context_signature = expanded
+        .sign_deterministic(MESSAGE, &[])
         .map_err(|_| format!("{algorithm}: empty-context signing failed"))?;
     if !verifying_key.verify_with_context(MESSAGE, &[], &empty_context_signature) {
-        return Err(format!("{algorithm}: empty-context self-verification failed"));
+        return Err(format!(
+            "{algorithm}: empty-context self-verification failed"
+        ));
     }
-    let signature = expanded.sign_deterministic(MESSAGE, CONTEXT)
+    let signature = expanded
+        .sign_deterministic(MESSAGE, CONTEXT)
         .map_err(|_| format!("{algorithm}: deterministic signing failed"))?;
     if !verifying_key.verify_with_context(MESSAGE, CONTEXT, &signature) {
         return Err(format!("{algorithm}: self-verification failed"));
     }
     let max_context = vec![0xabu8; 255];
-    let max_context_signature = expanded.sign_deterministic(MESSAGE, &max_context)
+    let max_context_signature = expanded
+        .sign_deterministic(MESSAGE, &max_context)
         .map_err(|_| format!("{algorithm}: 255-byte context signing failed"))?;
     if !verifying_key.verify_with_context(MESSAGE, &max_context, &max_context_signature) {
-        return Err(format!("{algorithm}: 255-byte context self-verification failed"));
+        return Err(format!(
+            "{algorithm}: 255-byte context self-verification failed"
+        ));
     }
 
     let public_key = verifying_key.encode();
     let signature_bytes_vec = signature.encode().to_vec();
     if public_key.len() != public_key_bytes || signature_bytes_vec.len() != signature_bytes {
-        return Err(format!("{algorithm}: unexpected encoded key/signature length"));
+        return Err(format!(
+            "{algorithm}: unexpected encoded key/signature length"
+        ));
     }
 
     let mut wrong_message = MESSAGE.to_vec();
@@ -102,12 +114,14 @@ fn generate<P: MlDsaParams>(
     if verifying_key.verify_with_context(&wrong_message, CONTEXT, &signature)
         || verifying_key.verify_with_context(MESSAGE, &wrong_context, &signature)
         || alternate_verifying_key.verify_with_context(MESSAGE, CONTEXT, &signature)
-        || corrupted_signature_object.as_ref().is_some_and(|value| {
-            verifying_key.verify_with_context(MESSAGE, CONTEXT, value)
-        })
+        || corrupted_signature_object
+            .as_ref()
+            .is_some_and(|value| verifying_key.verify_with_context(MESSAGE, CONTEXT, value))
         || verifying_key.verify_with_context(MESSAGE, &overlong_context, &signature)
     {
-        return Err(format!("{algorithm}: one or more negative controls unexpectedly verified"));
+        return Err(format!(
+            "{algorithm}: one or more negative controls unexpectedly verified"
+        ));
     }
 
     let vectors = vec![
@@ -207,7 +221,8 @@ fn generate<P: MlDsaParams>(
 
 fn run() -> Result<(), String> {
     let mut seed = seed_from_environment()?;
-    let out_dir = env::args_os().nth(1)
+    let out_dir = env::args_os()
+        .nth(1)
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("tests/vectors/cap-0087"));
 
