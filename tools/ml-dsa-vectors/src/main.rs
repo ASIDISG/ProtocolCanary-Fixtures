@@ -15,7 +15,7 @@ const CONTEXT: &[u8] = b"stellar-canary/cap-87";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Corpus<P> {
+struct Corpus {
     schema_version: u32,
     algorithm: &'static str,
     parameter_set: &'static str,
@@ -23,8 +23,6 @@ struct Corpus<P> {
     signature_bytes: usize,
     source_reference: &'static str,
     vectors: Vec<Vector>,
-    #[serde(skip)]
-    marker: std::marker::PhantomData<P>,
 }
 
 #[derive(Serialize)]
@@ -85,9 +83,9 @@ fn generate<P: MlDsaParams>(
     alternate_seed[0] ^= 0x80;
     let alternate_seed_array = alternate_seed.into();
     let alternate_key = SigningKey::<P>::from_seed(&alternate_seed_array);
-    let alternate_public_key = alternate_key.verifying_key().encode();
+    let alternate_public_key = alternate_key.expanded_key().verifying_key().encode();
 
-    let mut overlong_context = vec![0xabu8; 256];
+    let overlong_context = vec![0xabu8; 256];
 
     let vectors = vec![
         Vector {
@@ -146,7 +144,7 @@ fn generate<P: MlDsaParams>(
         },
     ];
 
-    let corpus = Corpus::<P> {
+    let corpus = Corpus {
         schema_version: 1,
         algorithm,
         parameter_set,
@@ -154,7 +152,6 @@ fn generate<P: MlDsaParams>(
         signature_bytes,
         source_reference: "https://github.com/stellar/rs-soroban-sdk/blob/v30.0.0/soroban-sdk/src/tests/crypto_ml_dsa.rs",
         vectors,
-        marker: std::marker::PhantomData,
     };
 
     fs::create_dir_all(out_dir).map_err(|e| format!("cannot create output directory: {e}"))?;
