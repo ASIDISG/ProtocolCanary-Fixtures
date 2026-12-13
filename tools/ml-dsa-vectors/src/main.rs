@@ -58,6 +58,11 @@ fn generate<P: MlDsaParams>(
     let expanded = signing_key.expanded_key();
     let verifying_key = expanded.verifying_key();
 
+    let empty_context_signature = expanded.sign_deterministic(MESSAGE, &[])
+        .map_err(|_| format!("{algorithm}: empty-context signing failed"))?;
+    if !verifying_key.verify_with_context(MESSAGE, &[], &empty_context_signature) {
+        return Err(format!("{algorithm}: empty-context self-verification failed"));
+    }
     let signature = expanded.sign_deterministic(MESSAGE, CONTEXT)
         .map_err(|_| format!("{algorithm}: deterministic signing failed"))?;
     if !verifying_key.verify_with_context(MESSAGE, CONTEXT, &signature) {
@@ -106,6 +111,15 @@ fn generate<P: MlDsaParams>(
     }
 
     let vectors = vec![
+        Vector {
+            id: format!("{}-valid-empty-context", parameter_set.to_lowercase()),
+            message_hex: hex::encode(MESSAGE),
+            context_hex: String::new(),
+            signature_hex: hex::encode(empty_context_signature.encode()),
+            public_key_hex: hex::encode(&public_key),
+            expected_valid: true,
+            rationale: "Valid deterministic signature with an empty context.",
+        },
         Vector {
             id: format!("{}-valid-context", parameter_set.to_lowercase()),
             message_hex: hex::encode(MESSAGE),
