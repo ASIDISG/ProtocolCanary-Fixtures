@@ -7,7 +7,7 @@
 
 use std::{env, fs, path::PathBuf};
 
-use ml_dsa::{MlDsa44, MlDsa65, MlDsa87, MlDsaParams, SigningKey};
+use ml_dsa::{MlDsa44, MlDsa65, MlDsa87, MlDsaParams, Signature, SigningKey};
 use serde::Serialize;
 
 const MESSAGE: &[u8] = b"Stellar Protocol 30 CAP-87 ML-DSA conformance vector";
@@ -53,7 +53,7 @@ fn generate<P: MlDsaParams>(
     signature_bytes: usize,
     out_dir: &PathBuf,
 ) -> Result<(), String> {
-    let seed_array = (*seed).into();
+    let seed_array: ml_dsa::Seed = (*seed).into();
     let signing_key = SigningKey::<P>::from_seed(&seed_array);
     let expanded = signing_key.expanded_key();
     let verifying_key = expanded.verifying_key();
@@ -89,9 +89,21 @@ fn generate<P: MlDsaParams>(
     alternate_seed[0] ^= 0x80;
     let alternate_seed_array = alternate_seed.into();
     let alternate_key = SigningKey::<P>::from_seed(&alternate_seed_array);
-    let alternate_public_key = alternate_key.expanded_key().verifying_key().encode();
+    let alternate_verifying_key = alternate_key.expanded_key().verifying_key();
+    let alternate_public_key = alternate_verifying_key.encode();
 
     let overlong_context = vec![0xabu8; 256];
+    let corrupted_signature_object = Signature::<P>::try_from(corrupted_signature.as_slice()).ok();
+    if verifying_key.verify_with_context(&wrong_message, CONTEXT, &signature)
+        || verifying_key.verify_with_context(MESSAGE, &wrong_context, &signature)
+        || alternate_verifying_key.verify_with_context(MESSAGE, CONTEXT, &signature)
+        || corrupted_signature_object.as_ref().is_some_and(|value| {
+            verifying_key.verify_with_context(MESSAGE, CONTEXT, value)
+        })
+        || verifying_key.verify_with_context(MESSAGE, &overlong_context, &signature)
+    {
+        return Err(format!("{algorithm}: one or more negative controls unexpectedly verified"));
+    }
 
     let vectors = vec![
         Vector {
