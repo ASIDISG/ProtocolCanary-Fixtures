@@ -63,6 +63,12 @@ fn generate<P: MlDsaParams>(
     if !verifying_key.verify_with_context(MESSAGE, CONTEXT, &signature) {
         return Err(format!("{algorithm}: self-verification failed"));
     }
+    let max_context = vec![0xabu8; 255];
+    let max_context_signature = expanded.sign_deterministic(MESSAGE, &max_context)
+        .map_err(|_| format!("{algorithm}: 255-byte context signing failed"))?;
+    if !verifying_key.verify_with_context(MESSAGE, &max_context, &max_context_signature) {
+        return Err(format!("{algorithm}: 255-byte context self-verification failed"));
+    }
 
     let public_key = verifying_key.encode();
     let signature_bytes_vec = signature.encode().to_vec();
@@ -96,6 +102,15 @@ fn generate<P: MlDsaParams>(
             public_key_hex: hex::encode(&public_key),
             expected_valid: true,
             rationale: "Valid deterministic signature for the exact message and context.",
+        },
+        Vector {
+            id: format!("{}-valid-max-context", parameter_set.to_lowercase()),
+            message_hex: hex::encode(MESSAGE),
+            context_hex: hex::encode(&max_context),
+            signature_hex: hex::encode(max_context_signature.encode()),
+            public_key_hex: hex::encode(&public_key),
+            expected_valid: true,
+            rationale: "Valid signature at the 255-byte maximum context length.",
         },
         Vector {
             id: format!("{}-wrong-message", parameter_set.to_lowercase()),
