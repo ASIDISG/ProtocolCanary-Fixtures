@@ -44,6 +44,17 @@ Do not commit generated output until the generator has been compiled and run,
 all encoded lengths have been checked, the public vectors have been verified
 independently, and the separate Soroban SDK `Env` tests pass.
 
+## Independent verification (seed-free)
+
+Verify all committed public vectors using only `VerifyingKey` and `Signature`
+decoding (no `ML_DSA_VECTOR_SEED_HEX` or signing key required):
+
+```bash
+cargo run --manifest-path tools/ml-dsa-vectors/Cargo.toml --bin verify -- tests/vectors/cap-0087
+cargo test --manifest-path tools/ml-dsa-vectors/Cargo.toml --bin verify
+python3 -m unittest tests/test_cap87_ml_dsa_vectors.py
+```
+
 ## Vector cases
 
 Each parameter set includes valid message/context verification, a 255-byte
