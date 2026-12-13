@@ -42,6 +42,8 @@ discussion and diff. New entries must include that link; see
 
 ### Changed
 
+- Refresh Protocol 30 Testnet live read-only evidence captures and record so
+  the 30-day freshness window passes ([PR #689](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/689)).
 - RPC contract coverage now completes F-020 (#282): `[request]` is described
   in the JSON Schema, `field-one-of` and the engine-supported `integer`
   `field-type` are validated and evaluated by the live-capture verifier; the
