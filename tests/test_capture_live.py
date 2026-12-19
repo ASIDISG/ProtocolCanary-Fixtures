@@ -1473,7 +1473,15 @@ class PagedCaptureTests(unittest.TestCase):
     def test_paged_methods_need_a_fixture_and_the_allowlist_stays_closed(self) -> None:
         self.assertEqual(
             set(capture_live.ALLOWED_METHODS),
-            {"getNetwork", "getLatestLedger", "getVersionInfo", "getLedgers", "getTransactions"},
+            {
+                "getNetwork",
+                "getLatestLedger",
+                "getVersionInfo",
+                "getHealth",
+                "getFeeStats",
+                "getLedgers",
+                "getTransactions",
+            },
         )
         with mock_rpc.MockRpcServer(protocol=30) as server:
             for _method, rpc, _listing in self.METHODS:
