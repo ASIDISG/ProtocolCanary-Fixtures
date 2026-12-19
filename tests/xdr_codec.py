@@ -877,7 +877,11 @@ def _decode_muxed_account(reader: XdrReader) -> MuxedAccount:
             muxed=MuxedEd25519Account(id=muxed_id, ed25519=ed25519),
         )
     else:
-        raise XdrCodecError(f"unknown CryptoKeyType discriminant: {key_type}")
+        raise XdrCodecError(
+            f"invalid MuxedAccount discriminant: {key_type} (the only arms are "
+            f"KEY_TYPE_ED25519 {KEY_TYPE_ED25519} and KEY_TYPE_MUXED_ED25519 "
+            f"{KEY_TYPE_MUXED_ED25519})"
+        )
 
 
 def _encode_muxed_account(writer: XdrWriter, account: MuxedAccount) -> None:
@@ -895,7 +899,11 @@ def _encode_muxed_account(writer: XdrWriter, account: MuxedAccount) -> None:
             raise XdrCodecError("muxed account ed25519 key must be 32 bytes")
         writer.write_fixed_opaque(muxed.ed25519)
     else:
-        raise XdrCodecError(f"unknown CryptoKeyType discriminant: {account.key_type}")
+        raise XdrCodecError(
+            f"invalid MuxedAccount discriminant: {account.key_type} (the only arms are "
+            f"KEY_TYPE_ED25519 {KEY_TYPE_ED25519} and KEY_TYPE_MUXED_ED25519 "
+            f"{KEY_TYPE_MUXED_ED25519})"
+        )
 
 
 def _decode_memo(reader: XdrReader) -> Memo:
@@ -1405,9 +1413,12 @@ def _decode_fee_bump_transaction(reader: XdrReader) -> FeeBumpTransaction:
     fee = reader.read_int64()
     inner_type = reader.read_int32()
     if inner_type != ENVELOPE_TYPE_TX:
+        # FeeBumpTransaction.innerTx is a union with exactly one arm, so every
+        # other value is invalid by the XDR definition, whether or not it is a
+        # defined EnvelopeType (ENVELOPE_TYPE_TX_FEE_BUMP, for one, is).
         raise XdrCodecError(
-            f"unsupported FeeBumpTransaction inner transaction arm: {inner_type} is not "
-            "implemented by the independent codec"
+            f"invalid FeeBumpTransaction innerTx discriminant: {inner_type} (the only "
+            f"arm is ENVELOPE_TYPE_TX {ENVELOPE_TYPE_TX})"
         )
     inner_tx = _decode_transaction_v1_envelope(reader)
     ext_type = reader.read_int32()
