@@ -52,7 +52,7 @@ class Protocol30ReleaseEvidenceTests(unittest.TestCase):
             path = self.version.with_name(f"{name}.json")
             original = path.read_bytes()
             with self.subTest(name=name):
-                self.mutate(path, lambda c: c["response"]["result"].pop(field))
+                self.mutate(path, lambda c, key=field: c["response"]["result"].pop(key))
                 self.assert_rejected("does not match its fixture assertion")
             path.write_bytes(original)
 
