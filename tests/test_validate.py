@@ -3918,6 +3918,16 @@ class PortableFixtureNameTests(unittest.TestCase):
                     report.errors,
                 )
 
+    @unittest.skipIf(
+        os.name == "nt",
+        "Windows refuses to create the invalid path names; test_portable_names checks them directly",
+    )
+    def test_non_portable_names_inside_git_directories_are_skipped(self) -> None:
+        for name in (".git/con.toml", "nested/.git/bad./a.toml"):
+            with self.subTest(name=name):
+                report = self.run_validation(name)
+                self.assertEqual(report.errors, [])
+
     def test_portable_names_and_unicode_lookalikes_are_accepted(self) -> None:
         for name in (
             "console.toml",

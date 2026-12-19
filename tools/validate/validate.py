@@ -2289,9 +2289,12 @@ def check_portable_paths(root: Path, report: Report) -> None:
     """
     for path in sorted(root.rglob("*")):
         try:
-            relative = path.relative_to(root).as_posix()
+            relative_path = path.relative_to(root)
         except ValueError:  # pragma: no cover - rglob only yields descendants
             continue
+        if ".git" in relative_path.parts:
+            continue
+        relative = relative_path.as_posix()
         try:
             portable_names.check_path(relative)
         except portable_names.PortableNameError as error:
