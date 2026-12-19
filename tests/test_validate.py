@@ -3940,6 +3940,54 @@ class PortableFixtureNameTests(unittest.TestCase):
                 self.assertEqual(report.errors, [])
 
 
+class SymlinkRejectionTests(unittest.TestCase):
+    """Issue #781: symlinks inside a pack directory are rejected."""
+
+    def run_with_link(self, make_link) -> validate.Report:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "pack"
+            root.mkdir()
+            write(root, "a.toml", VALID_XDR)
+            try:
+                make_link(root, Path(tmp))
+            except (OSError, NotImplementedError) as error:
+                self.skipTest(f"this platform cannot create a symlink: {error}")
+            return validate.validate_directory(root)
+
+    def assert_symlink_rejected(self, report: validate.Report) -> None:
+        self.assertTrue(
+            any("symlinks and junctions are not allowed" in e for e in report.errors),
+            report.errors,
+        )
+
+    def test_symlink_to_a_pack_file_is_rejected(self) -> None:
+        report = self.run_with_link(
+            lambda root, tmp: (root / "link.toml").symlink_to(root / "a.toml")
+        )
+        self.assert_symlink_rejected(report)
+
+    def test_symlink_to_a_directory_is_rejected(self) -> None:
+        def make_link(root: Path, tmp: Path) -> None:
+            (root / "real").mkdir()
+            (root / "linked").symlink_to(root / "real", target_is_directory=True)
+
+        self.assert_symlink_rejected(self.run_with_link(make_link))
+
+    def test_broken_symlink_is_rejected(self) -> None:
+        report = self.run_with_link(
+            lambda root, tmp: (root / "broken.bin").symlink_to(root / "missing.bin")
+        )
+        self.assert_symlink_rejected(report)
+
+    def test_symlink_inside_git_directory_is_ignored(self) -> None:
+        def make_link(root: Path, tmp: Path) -> None:
+            (root / ".git").mkdir()
+            (root / ".git" / "link").symlink_to(root / "a.toml")
+
+        report = self.run_with_link(make_link)
+        self.assertEqual(report.errors, [])
+
+
 class FixtureFileReadingTests(unittest.TestCase):
     """F-112: fixtures are read from bytes, like the engine reads them.
 
