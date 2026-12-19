@@ -101,8 +101,8 @@ NEGATIVE_CASES = (
     # fixture id, discriminant offset, value written there, text the error must carry
     ("p28-xdr-fee-bump-inner-tx-nested-fee-bump", INNER_TX_OFFSET, 5, "innerTx discriminant: 5"),
     ("p28-xdr-fee-bump-inner-tx-unknown-discriminant", INNER_TX_OFFSET, 99, "innerTx discriminant: 99"),
-    ("p28-xdr-fee-bump-fee-source-unknown-discriminant", FEE_SOURCE_OFFSET, 4, "MuxedAccount discriminant: 4"),
-    ("p28-xdr-fee-bump-fee-source-preauth-tx-discriminant", FEE_SOURCE_OFFSET, 1, "MuxedAccount discriminant: 1"),
+    ("p28-xdr-fee-bump-fee-source-unknown-discriminant", FEE_SOURCE_OFFSET, 4, "CryptoKeyType discriminant: 4 (a MuxedAccount accepts only"),
+    ("p28-xdr-fee-bump-fee-source-preauth-tx-discriminant", FEE_SOURCE_OFFSET, 1, "CryptoKeyType discriminant: 1 (a MuxedAccount accepts only"),
 )
 
 
@@ -187,7 +187,7 @@ class FeeBumpDiscriminantDecodeFailureTests(unittest.TestCase):
         )
         with self.assertRaises(xdr_codec.XdrCodecError) as caught:
             xdr_codec.encode_transaction_envelope(envelope)
-        self.assertIn("MuxedAccount discriminant: 1", str(caught.exception))
+        self.assertIn("CryptoKeyType discriminant: 1 (a MuxedAccount accepts only", str(caught.exception))
 
     def test_a_valid_muxed_source_still_decodes(self) -> None:
         # Regression guard for the reworded error: the muxed arm is untouched.

@@ -878,7 +878,7 @@ def _decode_muxed_account(reader: XdrReader) -> MuxedAccount:
         )
     else:
         raise XdrCodecError(
-            f"invalid MuxedAccount discriminant: {key_type} (the only arms are "
+            f"unknown CryptoKeyType discriminant: {key_type} (a MuxedAccount accepts only "
             f"KEY_TYPE_ED25519 {KEY_TYPE_ED25519} and KEY_TYPE_MUXED_ED25519 "
             f"{KEY_TYPE_MUXED_ED25519})"
         )
@@ -900,7 +900,7 @@ def _encode_muxed_account(writer: XdrWriter, account: MuxedAccount) -> None:
         writer.write_fixed_opaque(muxed.ed25519)
     else:
         raise XdrCodecError(
-            f"invalid MuxedAccount discriminant: {account.key_type} (the only arms are "
+            f"unknown CryptoKeyType discriminant: {account.key_type} (a MuxedAccount accepts only "
             f"KEY_TYPE_ED25519 {KEY_TYPE_ED25519} and KEY_TYPE_MUXED_ED25519 "
             f"{KEY_TYPE_MUXED_ED25519})"
         )
