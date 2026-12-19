@@ -106,9 +106,8 @@ instead of being silently accepted:
   and ``SorobanAuthorizationEntry`` vectors: empty vectors only.
 - ``LedgerEntry``: the ``ACCOUNT``, ``TRUSTLINE``, ``OFFER``, ``DATA``,
   ``CONTRACT_DATA``, ``CONTRACT_CODE`` and ``TTL`` arms, with ext arm V0 only, and the embedded
-  ``SCVal`` key/value restricted to ``SCV_U32`` and ``SCV_SYMBOL`` (the arms
-  the pack's contract-data fixtures use; the full ScVal codec is
-  ``tests/scval_xdr.py``).
+  ``SCVal`` key/value decoded in full by ``tests/scval_xdr.py`` (every ScVal arm that module
+  implements, not only ``SCV_U32`` and ``SCV_SYMBOL``).
 """
 from __future__ import annotations
 
@@ -116,7 +115,7 @@ import struct
 from dataclasses import dataclass
 from typing import Any
 
-from . import operation_xdr
+from . import operation_xdr, scval_xdr
 
 
 class XdrCodecError(ValueError):
@@ -1683,26 +1682,20 @@ def encode_transaction_envelope(val: TransactionEnvelope) -> bytes:
 # than V0 are rejected rather than guessed; the pack's fixtures use V0 only.
 
 def _decode_scval_used(reader: XdrReader) -> tuple[str, Any]:
-    code = reader.read_int32()
-    if code == SCV_U32:
-        return "u32", reader.read_uint32()
-    if code == SCV_SYMBOL:
-        return "symbol", reader.read_string(32)
-    raise XdrCodecError(
-        f"unsupported ScVal discriminant in the LedgerEntry codec: {code}"
-    )
+    """Decode a full ``SCVal`` at the reader's position, through ``tests/scval_xdr.py``."""
+    try:
+        value, end = scval_xdr.decode_prefix(reader.data, reader.pos)
+    except scval_xdr.XdrDecodeError as exc:
+        raise XdrCodecError(str(exc)) from None
+    reader.pos = end
+    return value
 
 
 def _encode_scval_used(writer: XdrWriter, value: tuple[str, Any]) -> None:
-    kind, payload = value
-    if kind == "u32":
-        writer.write_int32(SCV_U32)
-        writer.write_uint32(payload)
-    elif kind == "symbol":
-        writer.write_int32(SCV_SYMBOL)
-        writer.write_string(payload, max_length=32)
-    else:
-        raise XdrCodecError(f"unsupported ScVal kind in the LedgerEntry codec: {kind!r}")
+    try:
+        writer.buf.extend(scval_xdr.encode(value))
+    except scval_xdr.XdrEncodeError as exc:
+        raise XdrCodecError(str(exc)) from None
 
 
 def _decode_account_entry(reader: XdrReader) -> AccountEntry:
