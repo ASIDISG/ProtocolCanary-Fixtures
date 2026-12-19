@@ -65,6 +65,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from tools.common import pack_limits
+from tools.evidence import capture_live
 
 ARCHIVE_PREFIX = "protocolcanary-fixtures"
 REGISTRY_NAME = "registry.json"
@@ -193,7 +194,7 @@ def check_verified_evidence(pack: Path) -> None:
     """Require current CF-04 evidence for every fixture in ``pack``.
 
     Protocol 29 releases require fresh evidence on both Testnet and Futurenet.
-    Protocol 30 releases require fresh Testnet-only RPC identity evidence.
+    Protocol 30 releases require fresh Testnet-only RPC evidence.
     Stored records under ``history/`` cannot satisfy either release gate.
     """
     try:
@@ -421,6 +422,7 @@ _PROTOCOL30_TESTNET = {
 }
 _PROTOCOL30_LIVE_FRESHNESS = datetime.timedelta(days=30)
 _PROTOCOL30_CAPTURE_WINDOW = datetime.timedelta(minutes=5)
+_PROTOCOL30_PAGED_METHODS = ("get-ledgers", "get-transactions")
 
 
 def _check_protocol30_live_evidence(
@@ -439,6 +441,7 @@ def _check_protocol30_live_evidence(
     """
     fixtures_by_id = {fixture["id"]: fixture for fixture in registry["fixtures"]}
     expected_live_ids: set[str] = set()
+    paged_fixtures: dict[str, dict] = {}
     expected_structural_ids: set[str] = set()
     for fixture in registry["fixtures"]:
         fixture_path = pack / fixture["path"]
@@ -448,6 +451,10 @@ def _check_protocol30_live_evidence(
             raise PackError(f"Protocol 30 fixture cannot be parsed: {fixture_path}: {exc}") from None
         if fixture["surface"] == "xdr":
             expected_structural_ids.add(fixture["id"])
+            continue
+        if fixture["surface"] == "rpc" and body.get("method") in _PROTOCOL30_PAGED_METHODS:
+            expected_live_ids.add(fixture["id"])
+            paged_fixtures[fixture["id"]] = body
             continue
         if (
             fixture["surface"] != "rpc"
@@ -522,23 +529,32 @@ def _check_protocol30_live_evidence(
         if not (-validate.CLOCK_SKEW_TOLERANCE <= now - checked_at <= _PROTOCOL30_LIVE_FRESHNESS):
             raise PackError(f"Protocol 30 live evidence is outside the 30-day freshness window: {record_path}")
 
-        expected_ref = "protocol-30/evidence/live/testnet/captures/get-version-info.json"
+        paged = paged_fixtures.get(fixture_id)
+        if paged is None:
+            rpc_method = "getVersionInfo"
+            capture_name = "get-version-info"
+        else:
+            rpc_method = capture_live.FIXTURE_METHODS[paged["method"]]
+            capture_name = capture_live.capture_name(rpc_method, fixture_id)
+        expected_ref = f"protocol-30/evidence/live/testnet/captures/{capture_name}.json"
         if record.get("evidenceRef") != expected_ref:
             raise PackError(f"Protocol 30 record must link the exact raw capture: {record_path}")
         capture_dir = pack / "evidence" / "live" / "testnet" / "captures"
-        version_path = capture_dir / "get-version-info.json"
+        fixture_capture_path = capture_dir / f"{capture_name}.json"
         network_path = capture_dir / "get-network.json"
         # Check the resolved parent too: a symlinked capture directory can
         # otherwise escape the fixture pack while the individual files look normal.
         if capture_dir.resolve() != pack.resolve() / "evidence/live/testnet/captures":
             raise PackError(f"Protocol 30 capture directory resolves outside the pack: {capture_dir}")
-        for item in (version_path, network_path):
+        for item in (fixture_capture_path, network_path):
             if item.is_symlink() or not item.is_file():
                 raise PackError(f"Protocol 30 required capture is missing or a symlink: {item}")
-        version_capture = _read_json(version_path, "Protocol 30 version capture")
+        fixture_capture = _read_json(fixture_capture_path, "Protocol 30 fixture capture")
         network_capture = _read_json(network_path, "Protocol 30 network capture")
 
-        def check_rpc_capture(capture: dict, method: str, filename: Path) -> dict:
+        def check_rpc_capture(
+            capture: dict, method: str, filename: Path, *, identity: bool = True
+        ) -> dict:
             request = capture.get("request")
             response = capture.get("response")
             result = response.get("result") if isinstance(response, dict) else None
@@ -555,17 +571,37 @@ def _check_protocol30_live_evidence(
                 or request.get("id") != response.get("id")
                 or request.get("method") != method
                 or "error" in response
-                or result.get("protocolVersion") != 30
+                or (identity and result.get("protocolVersion") != 30)
             ):
                 raise PackError(f"Protocol 30 capture has incorrect RPC identity: {filename}")
             return result
 
-        check_rpc_capture(version_capture, "getVersionInfo", version_path)
+        result = check_rpc_capture(
+            fixture_capture, rpc_method, fixture_capture_path, identity=paged is None
+        )
+        if paged is not None:
+            # A page carries no protocol version: the getNetwork capture below
+            # supplies the identity. The page itself must answer exactly the
+            # fixture's bounded request and satisfy its assertions.
+            params = paged.get("request")
+            problems = capture_live.page_request_problems(rpc_method, params)
+            if not problems:
+                if fixture_capture["request"].get("params") != params:
+                    problems.append("the captured request is not the fixture's request")
+                problems += capture_live.page_result_problems(rpc_method, params, result)
+                problems += capture_live.evaluate_asserts(paged.get("assert"), result)
+            if problems:
+                raise PackError(
+                    f"Protocol 30 capture does not match its fixture: {fixture_capture_path}: "
+                    + "; ".join(problems)
+                )
         network_result = check_rpc_capture(network_capture, "getNetwork", network_path)
         if network_result.get("passphrase") != _PROTOCOL30_TESTNET["passphrase"]:
             raise PackError(f"Protocol 30 getNetwork passphrase mismatch: {network_path}")
-        if version_capture.get("capturedAt") != record["checkedAt"]:
-            raise PackError(f"Protocol 30 raw version capture timestamp mismatch: {version_path}")
+        if fixture_capture.get("capturedAt") != record["checkedAt"]:
+            raise PackError(
+                f"Protocol 30 raw fixture capture timestamp mismatch: {fixture_capture_path}"
+            )
         network_timestamp = network_capture.get("capturedAt")
         if not isinstance(network_timestamp, str):
             raise PackError(f"Protocol 30 network capture has no UTC timestamp: {network_path}")
@@ -580,7 +616,7 @@ def _check_protocol30_live_evidence(
             or now - network_time > _PROTOCOL30_LIVE_FRESHNESS
             or network_time - now > validate.CLOCK_SKEW_TOLERANCE
         ):
-            raise PackError(f"Protocol 30 Testnet identity and version captures are not contemporaneous: {network_path}")
+            raise PackError(f"Protocol 30 Testnet identity and fixture captures are not contemporaneous: {network_path}")
 
     missing = expected_ids - observed_live_ids
     if missing:
