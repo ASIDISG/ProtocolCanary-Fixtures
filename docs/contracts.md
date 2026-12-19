@@ -75,7 +75,7 @@ them are closed vocabularies that contributors hit first:
 
 - **XDR `type` names (F-050).** `tools/validate/validate.py` accepts exactly
   the five names `crates/canary-xdr/src/decoder.rs` decodes — `StellarValue`,
-  `ContractExecutable`, `ScVal`, `TransactionEnvelope`, `LedgerEntry` — as
+  `ContractExecutable`, `ScVal`, `TransactionEnvelope`, `LedgerEntry`, `LedgerHeader`, `LedgerCloseMeta` — as
   read at Protocol-Canary commit
   `9b3fefcacde3de03b3cb34bfea4d47124ebc4d82`.
 - **Soroban `[[args]]` (F-051).** Each entry is one closed `{ kind, value }`
