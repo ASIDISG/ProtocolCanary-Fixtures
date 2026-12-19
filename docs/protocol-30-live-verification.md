@@ -25,6 +25,32 @@ network passphrase, and refuses mismatched results. A captured version
 number is evidence only for that endpoint and timestamp. It is not
 proof that Protocol 30's XDR and other features work.
 
+## Paged response shapes
+
+The same run checks one bounded page of two more methods:
+
+| Fixture | Request | Checked |
+| --- | --- | --- |
+| `p30-rpc-get-ledgers-bounded-page` | `getLedgers`, cursor `4294967294`, limit 2 | `ledgers` is an array, the ledger bounds and close times are integers, `cursor` is the request's cursor |
+| `p30-rpc-get-transactions-bounded-page` | `getTransactions`, cursor `9223372032559808512`, limit 2 | `transactions` is an array, the ledger bounds and close times are integers, `cursor` is the request's cursor |
+
+Both cursors are past the chain tip, so the endpoint answers with an empty page
+that echoes the cursor. This keeps the request valid: a fixed `startLedger`
+would leave Testnet's seven-day retention window and fail the weekly run. The
+cost is that the live captures contain no ledger or transaction, so they say
+nothing about the fields of those records. Non-empty pages and cursor
+follow-ups are tested only against the local mock. `getNetwork` in the same
+run supplies the observed protocol, because these responses carry none.
+
+These are response-shape checks, not evidence of Protocol 30 compatibility.
+The request bounds are in [Scheduled live verification](live-verification.md#bounds-on-the-paged-methods).
+
+As of 2026-12-19 the engine validates a `get-transactions` request but cannot
+execute the fixture
+([Protocol-Canary #854](https://github.com/StellarCanary/Protocol-Canary/issues/854)):
+an engine run of this pack with RPC checks enabled rejects it as unsupported.
+The capture tool does not depend on the engine.
+
 Do not change or rewrite Protocol 29 evidence. The upstream version
 matrix includes Protocol 30.
 
