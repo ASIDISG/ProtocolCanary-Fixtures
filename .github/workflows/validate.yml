@@ -97,13 +97,13 @@ jobs:
         run: cargo fmt --check
 
       - name: Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --all-targets -- -D warnings
 
       - name: Verifier and generator tests
-        run: cargo test --locked
+        run: cargo test
 
       - name: Verify the committed CAP-87 corpus
-        run: cargo run --locked --bin verify -- ../../tests/vectors/cap-0087
+        run: cargo run --bin verify -- ../../tests/vectors/cap-0087
 
   validate-matrix:
     # Cross-platform and multi-Python matrix (issue #330). Validates that

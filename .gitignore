@@ -16,5 +16,3 @@ protocol-*/registry-v1.json
 .coverage
 .coverage.*
 htmlcov/
-
-target/
