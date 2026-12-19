@@ -56,6 +56,33 @@ class Protocol30ReleaseEvidenceTests(unittest.TestCase):
                 self.assert_rejected("does not match its fixture assertion")
             path.write_bytes(original)
 
+    def test_paged_captures_must_answer_the_fixture_request(self):
+        changes = {
+            "another cursor": lambda c: c["request"]["params"]["pagination"].update(cursor="1"),
+            "another limit": lambda c: c["request"]["params"]["pagination"].update(limit=3),
+            "no params": lambda c: c["request"].pop("params"),
+            "failed assertion": lambda c: c["response"]["result"].update(latestLedger="1"),
+            "malformed page": lambda c: c["response"]["result"].pop("cursor"),
+            "oversized page": lambda c: c["response"]["result"].update(
+                {"ledgers": [{}] * 3, "transactions": [{}] * 3}
+            ),
+        }
+        for method in ("get-ledgers", "get-transactions"):
+            path = self.version.with_name(f"{method}.p30-rpc-{method}-bounded-page.json")
+            original = path.read_bytes()
+            for name, change in changes.items():
+                with self.subTest(method=method, change=name):
+                    self.mutate(path, change)
+                    self.assert_rejected("does not match its fixture")
+                path.write_bytes(original)
+
+    def test_a_paged_record_must_link_its_own_capture(self):
+        record = self.record.with_name("p30-rpc-get-ledgers-bounded-page.live-read-only.json")
+        self.mutate(record, lambda r: r.update(
+            evidenceRef="protocol-30/evidence/live/testnet/captures/get-version-info.json"
+        ))
+        self.assert_rejected("exact raw capture")
+
     def test_missing_offline_xdr_structural_record_fails(self):
         records = self.pack_dir / "evidence" / "records"
         (records / "p30-xdr-cap0084-muxed-contract-address-roundtrip.json").unlink()
