@@ -93,13 +93,13 @@ the pack does not exercise yet raises an explicit ``XdrCodecError`` that names
 the unsupported arm, so a future fixture that needs a wider codec fails loudly
 instead of being silently accepted:
 
-- ``OperationType``: ``CREATE_ACCOUNT``, ``PATH_PAYMENT_STRICT_RECEIVE``,
-  ``PAYMENT``, ``ACCOUNT_MERGE``, ``INFLATION``, ``MANAGE_DATA``,
-  ``BUMP_SEQUENCE``, ``PATH_PAYMENT_STRICT_SEND``, ``CLAIM_CLAIMABLE_BALANCE``,
-  ``BEGIN_SPONSORING_FUTURE_RESERVES``, ``END_SPONSORING_FUTURE_RESERVES``,
-  ``CLAWBACK``, ``CLAWBACK_CLAIMABLE_BALANCE``, ``SET_TRUST_LINE_FLAGS``,
-  ``INVOKE_HOST_FUNCTION``,
-  ``EXTEND_FOOTPRINT_TTL`` and ``RESTORE_FOOTPRINT``.
+- ``OperationType``: every defined value, 0 through 26 (``CREATE_ACCOUNT`` to
+  ``RESTORE_FOOTPRINT``). ``SET_OPTIONS``, ``CHANGE_TRUST``, ``ALLOW_TRUST``,
+  ``CREATE_CLAIMABLE_BALANCE``, ``REVOKE_SPONSORSHIP``,
+  ``LIQUIDITY_POOL_DEPOSIT`` and ``LIQUIDITY_POOL_WITHDRAW`` live in
+  :mod:`tests.operation_xdr`; ``REVOKE_SPONSORSHIP`` reads a ``LedgerKey`` with
+  :mod:`tests.ledger_key_xdr` and ``CREATE_CLAIMABLE_BALANCE`` a ``Claimant``
+  with :mod:`tests.claimant_xdr`. Only an undefined number is rejected.
 - ``HostFunctionType``: ``INVOKE_CONTRACT`` and ``UPLOAD_CONTRACT_WASM``.
 - ``PreconditionType``: ``PRECOND_NONE`` and ``PRECOND_TIME``.
 - ``SCVal`` vectors (contract call arguments), ``LedgerKey`` footprint vectors
@@ -736,6 +736,10 @@ class XdrWriter:
     def write_uint64(self, val: int) -> None:
         self.buf.extend(struct.pack(">Q", val))
 
+    def write_raw(self, data: bytes) -> None:
+        """Append bytes that are already XDR-encoded (a whole nested value)."""
+        self.buf.extend(data)
+
     def write_fixed_opaque(self, data: bytes) -> None:
         self.buf.extend(data)
         padding = (4 - (len(data) % 4)) % 4
@@ -1163,6 +1167,8 @@ def _decode_operation(reader: XdrReader) -> Operation:
                 decode_account_id=_decode_public_key,
                 decode_muxed_account=_decode_muxed_account,
                 decode_asset=_decode_asset,
+                decode_trustline_asset=_decode_trustline_asset,
+                decode_sc_address=_decode_sc_address,
             )
         except operation_xdr.OperationCodecError as exc:
             raise XdrCodecError(str(exc)) from None
@@ -1207,6 +1213,8 @@ def _encode_operation(writer: XdrWriter, op: Operation) -> None:
                 encode_account_id=_encode_public_key,
                 encode_muxed_account=_encode_muxed_account,
                 encode_asset=_encode_asset,
+                encode_trustline_asset=_encode_trustline_asset,
+                encode_sc_address=_encode_sc_address,
             )
         except operation_xdr.OperationCodecError as exc:
             raise XdrCodecError(str(exc)) from None
