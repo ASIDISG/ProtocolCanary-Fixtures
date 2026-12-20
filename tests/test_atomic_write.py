@@ -516,7 +516,7 @@ class BaselineHashTest(unittest.TestCase):
     added the signature-count, time-bounds, fee-bump muxed-source and CAP-0085
     ExternalRef fixtures (issues #533, #535, #536, #537), and for the Protocol 30
     CAP-88 and Protocol 28 AccountEntry, signer and trustline boundary fixtures
-    (issues #517, #524, #525, #527): a content change
+    (issues #517, #524, #525, #527), and for the Protocol 28 StellarValue padding and signature fixtures (issue #727), and for the Protocol 28 SCV_ERROR variant fixtures (issue #726): a content change
     legitimately moves every pinned hash,
     while the property being pinned stays the same -- the atomic write
     reproduces whatever bytes the tools produce.
@@ -541,11 +541,11 @@ class BaselineHashTest(unittest.TestCase):
     # across the whole matrix).
     BASELINE = {
         "tar-stream":
-            "181e89a0f622df1dfea73b6672930ffa469b6d536610b9de465fe20ea91007a2",
+            "82181abe582500055326f1b21f5e674bb55f406def3cafb01ba1c5cfdb1af432",
         "registry-v1.json":
-            "19ee9408fba8fdd4a24e6ecb623b94d2128aad31ebdd3e350708a67ce0131930",
+            "9bcb12f67e73958381423c3ac5a1479a31d474ca91d41b6c7403ad22791112af",
         "pack-digest":
-            "sha256:2cbe66079997a5f7679a07c488296a159aac5703e71de0d327353bb37b4f026a",
+            "sha256:5ec73c01be6415002813218d65c941a4a6e90d0e232b46d12805c2b1b4977827",
     }
 
     def setUp(self) -> None:
