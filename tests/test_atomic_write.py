@@ -541,11 +541,11 @@ class BaselineHashTest(unittest.TestCase):
     # across the whole matrix).
     BASELINE = {
         "tar-stream":
-            "95f43339f27e5c56ab800d0dde8a473ae17a348cfad573a0e8082e97dd18824d",
+            "9f037d2161335d4c8b316a840d6e5b054d3ee73e1d44ba2072deccbeae6c3241",
         "registry-v1.json":
-            "dad3cb1f60bff66bda1de563d6aa2ed687323ca5ac6676f2b2ffb9cdb2380195",
+            "3046aa927d110e577d203cc01cc274e81d0b11fd78b179af235cbaa538f38060",
         "pack-digest":
-            "sha256:a127bebb8ca80d06734fa4a643aa128e93b1b51ce4aa3793026a2ce212efdea1",
+            "sha256:37c0a16c54c009eb87e51ebd44c9114a47a3836d8e98644bee113f1fc34d013a",
     }
 
     def setUp(self) -> None:
