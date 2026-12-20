@@ -89,6 +89,26 @@ class Protocol30ReleaseEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(pack.PackError, "missing .*cap0084-muxed-contract-address"):
             pack.check_verified_evidence(self.pack_dir)
 
+    def test_soroban_simulation_fixtures_need_a_structural_record(self):
+        records = self.pack_dir / "evidence" / "records"
+        (records / "p30-soroban-native-asset-name.json").unlink()
+        with self.assertRaisesRegex(pack.PackError, "missing .*p30-soroban-native-asset-name"):
+            pack.check_verified_evidence(self.pack_dir)
+
+    def test_soroban_simulation_fixtures_cannot_claim_live_evidence(self):
+        record = self.pack_dir / "evidence" / "records" / "p30-soroban-sim-error-unknown-function.json"
+        self.mutate(record, lambda r: r.update(method="live-read-only"))
+        self.assert_rejected("invalid verification evidence|soroban fixture requires structural evidence")
+
+    def test_a_soroban_record_must_sit_under_evidence_records(self):
+        records = self.pack_dir / "evidence" / "records"
+        misplaced = self.pack_dir / "evidence" / "live" / "testnet" / "records"
+        shutil.move(
+            records / "p30-soroban-sim-error-missing-contract.json",
+            misplaced / "p30-soroban-sim-error-missing-contract.json",
+        )
+        self.assert_rejected("structural record must be under evidence/records")
+
     def test_stale_capture_fails(self):
         self.mutate(self.record, lambda r: r.update(checkedAt="2020-01-01T00:00:00Z"))
         self.assert_rejected("freshness")
