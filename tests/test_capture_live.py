@@ -1506,8 +1506,12 @@ class PagedCaptureTests(unittest.TestCase):
 
         class _Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:
+                # Drain the request and declare the body length: closing with
+                # unread request bytes resets the connection on macOS.
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw_body)))
                 self.end_headers()
                 self.wfile.write(raw_body)
 
