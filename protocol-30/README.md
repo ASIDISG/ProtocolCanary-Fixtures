@@ -2,7 +2,8 @@
 
 This pack has two separate kinds of evidence: offline structural XDR vectors
 for selected CAP-84 and CAP-88 types, and live Testnet RPC checks of the
-protocol identity and of two paged response shapes.
+protocol identity, the `getHealth` and `getFeeStats` shapes and two paged
+response shapes.
 The offline vectors are synthetic, deterministic byte encodings. They do not
 come from a network capture and do not establish consensus validity or live
 protocol behavior. The live fixtures verify only the observed RPC protocol
@@ -18,6 +19,8 @@ unchanged.
 | Fixture | Surface | CAP | What it proves |
 | --- | --- | --- | --- |
 | [`p30-rpc-version-info-protocol-30`](rpc/p30-rpc-version-info-protocol-30.toml) | rpc | - | `getVersionInfo.protocolVersion` equals 30 |
+| [`p30-rpc-health-shape`](rpc/p30-rpc-health-shape.toml) | rpc | - | `getHealth.status` is `healthy`; `latestLedger`, `oldestLedger` and `ledgerRetentionWindow` are integers |
+| [`p30-rpc-fee-stats-shape`](rpc/p30-rpc-fee-stats-shape.toml) | rpc | - | `getFeeStats` has `sorobanInclusionFee` and `inclusionFee` objects and an integer `latestLedger` |
 | [`p30-rpc-get-ledgers-bounded-page`](rpc/p30-rpc-get-ledgers-bounded-page.toml) | rpc | - | `getLedgers` answers a caught-up cursor with an array, integer ledger bounds and the same cursor |
 | [`p30-rpc-get-transactions-bounded-page`](rpc/p30-rpc-get-transactions-bounded-page.toml) | rpc | - | `getTransactions` answers a caught-up cursor with an array, integer ledger bounds and the same cursor |
 | [`p30-xdr-cap0084-muxed-contract-address-roundtrip`](xdr/cap-0084/p30-xdr-cap0084-muxed-contract-address-roundtrip.toml) | xdr | cap-0084 | A `ScVal` containing `SC_ADDRESS_TYPE_MUXED_CONTRACT` round-trips with the CAP-84 `id` and `contractId` fields |
