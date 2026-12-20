@@ -692,7 +692,7 @@ def _decode_sc_error(r: _Reader) -> dict:
     code = r.u32()
     if name != "contract" and code > SC_ERROR_CODE_MAX:
         raise XdrDecodeError(
-            f"SCError code {code} is not a valid SCErrorCode (0-{SC_ERROR_CODE_MAX})"
+            f"SCError code {code} is not a valid SCErrorCode discriminant (0-{SC_ERROR_CODE_MAX})"
         )
     return {"type": name, "code": code}
 
