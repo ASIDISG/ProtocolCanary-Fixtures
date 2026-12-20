@@ -24,9 +24,8 @@ fixture to get it skipped.
 
 ## Why this directory, and not `protocol-28/soroban/`
 
-Both `tools/validate/validate.py` and `tools/badge/badge.py` scan only
-`protocol-*/` directories, so nothing here is parsed as a fixture, counted in
-README.md's badge, or fed to the loader. `python3 -m unittest discover tests`
+`tools/validate/validate.py` scans only `protocol-*/` directories, so nothing
+here is parsed as a fixture or fed to the loader. `python3 -m unittest discover tests`
 looks for `test*.py`, so these `.toml` files are not collected either.
 [`tests/test_sim_resource_fixtures.py`](../../test_sim_resource_fixtures.py) is
 what validates them — including a guard asserting that nothing under
@@ -43,6 +42,20 @@ CI checks offline, kept out of the consumable corpus.
 | `p28-soroban-sim-resource-min-fee-positive.toml` | `name()` | The estimate is present, positive, and within the XDR widths that carry it (`instructions` uint32, `resourceFee` int64). |
 | `p28-soroban-sim-resource-fee-matches-transaction-data.toml` | `decimals()` | `SorobanTransactionData.resourceFee` inside `transactionData` equals the response's `minResourceFee`. |
 | `p28-soroban-sim-resource-pure-read-footprint.toml` | `symbol()` | A read-only accessor is estimated as read-only: one-entry `readOnly` footprint naming the invoked contract, empty `readWrite`, zero `diskReadBytes` and `writeBytes`. |
+
+Two additional **staged structural vectors** (JSON, not fixtures) cover
+`simulateTransaction` response shapes that `canary-soroban` cannot assert yet:
+
+| File | Case | What it verifies |
+|---|---|---|
+| `p28-soroban-sim-restore-preamble.json` | successful simulation with archived entries | `restorePreamble.minResourceFee` is a positive int64-shaped decimal string and `restorePreamble.transactionData` decodes byte-exactly to a one-entry read-only `SorobanTransactionData` whose `resourceFee` equals `minResourceFee`. |
+| `p28-soroban-sim-error-budget-exceeded.json` | simulation error `Error(Budget, ExceededLimit)` | The stable `SCE_BUDGET`/`SCEC_EXCEEDED_LIMIT` host error pair, rendered as `Error(Budget, ExceededLimit)`, and that its `[expect]` block validates against the shipped schema without invented consumed-count fields. |
+
+Both vectors are **structural, not live captures**: they are kept outside
+`protocol-28/` so the loader never parses them, and `tests/test_sim_resource_fixtures.py`
+and `tests/test_sim_error_fixtures.py` verify them offline. `restorePreamble` is
+not a field `canary-rpc`'s `SimulationResponse` deserializes, and a live budget
+exhaustion needs a deployed contract the reserved SAC cannot provide.
 
 All three invoke the reserved, network-wide testnet Stellar Asset Contract for
 native XLM from the all-zero unfunded account — the same deterministic setup
@@ -71,11 +84,16 @@ response and so cannot go stale.
 
 ## Promotion criteria
 
+The same promotion rule applies to the two staged structural vectors: they move
+into `protocol-28/soroban/` only once the engine has a released assertion kind
+for `restorePreamble` or budget-error observation and a deterministic live
+observation is recorded.
+
 Move these files into `protocol-28/soroban/`, merge the proposed fragment into
 `schemas/fixture-v1.schema.json`, extend `SOROBAN_EXPECT_KINDS` /
 `SOROBAN_EXPECT_FIELDS` in `tools/validate/validate.py`, refresh
-`EXPECTED_IDS_BY_SURFACE` in `tests/test_pack_protocol_28.py` and README.md's
-badge — but only once **all** of the following hold:
+`EXPECTED_IDS_BY_SURFACE` in `tests/test_pack_protocol_28.py` — but only once
+**all** of the following hold:
 
 1. `canary-soroban`'s `SorobanAssertion` has a resource-estimation variant in a
    **released** `Protocol-Canary` version (tracked upstream by

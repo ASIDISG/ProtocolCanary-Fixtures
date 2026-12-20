@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -106,10 +107,10 @@ class BadgeTests(unittest.TestCase):
         with self.assertRaises(badge.BadgeMarkerError):
             badge.render(reversed_markers, 6)
 
-    def test_readme_carries_the_generated_badge_markers(self) -> None:
+    def test_root_readme_does_not_require_a_changing_fixture_count_badge(self) -> None:
         readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn(badge.BADGE_START, readme)
-        self.assertIn(badge.BADGE_END, readme)
+        self.assertNotIn(badge.BADGE_START, readme)
+        self.assertNotIn(badge.BADGE_END, readme)
 
 
 class BadgeMainTests(unittest.TestCase):
@@ -194,6 +195,70 @@ class BadgeMainTests(unittest.TestCase):
             code, out, err = self.run_main(root, [])
             self.assertEqual(code, 1)
             self.assertIn("error:", err)
+
+
+class BadgeArgumentTests(unittest.TestCase):
+    """Real argument handling: --help and typos never touch README.md.
+
+    These run badge.py as a subprocess, so the exit status argparse produces
+    (0 for --help, 2 for an unknown or misspelt flag) and the byte-identity of
+    the repository's README.md are observed exactly as CI sees them. Before
+    argparse, ``--help`` and ``--chek`` both ran the write mode silently.
+    """
+
+    def run_cli(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(BADGE_PATH), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            cwd=REPO_ROOT,
+        )
+
+    @staticmethod
+    def readme_bytes() -> bytes:
+        return (REPO_ROOT / "README.md").read_bytes()
+
+    def test_help_exits_0_with_usage_and_leaves_readme_byte_identical(self) -> None:
+        before = self.readme_bytes()
+        result = self.run_cli("--help")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("usage:", result.stdout)
+        self.assertIn("--check", result.stdout)
+        self.assertEqual(self.readme_bytes(), before)
+
+    def test_unknown_arguments_exit_2_with_usage_and_leave_readme_byte_identical(
+        self,
+    ) -> None:
+        for arg in ("--nope", "--chek", "--ch", "extra"):
+            with self.subTest(arg=arg):
+                before = self.readme_bytes()
+                result = self.run_cli(arg)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("usage:", result.stderr)
+                self.assertEqual(self.readme_bytes(), before)
+
+    def test_check_with_unknown_flag_exits_2_and_leaves_readme_byte_identical(
+        self,
+    ) -> None:
+        # Argument parsing error must take precedence: README.md is never
+        # inspected or modified when an invalid argument combination is given.
+        before = self.readme_bytes()
+        result = self.run_cli("--check", "--nope")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("usage:", result.stderr)
+        self.assertEqual(self.readme_bytes(), before)
+
+    def test_check_with_stray_positional_exits_2_and_leaves_readme_byte_identical(
+        self,
+    ) -> None:
+        # Positional arguments are not accepted; the error must surface before
+        # any file I/O.
+        before = self.readme_bytes()
+        result = self.run_cli("--check", "stray_arg")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("usage:", result.stderr)
+        self.assertEqual(self.readme_bytes(), before)
 
 
 if __name__ == "__main__":

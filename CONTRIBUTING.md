@@ -21,15 +21,24 @@ To add one:
   comment explaining how the expected value was derived.
 - **Write it** — stable, repository-unique `p<protocol>-<surface>-<slug>` ID;
   deterministic input; an explicit expected result using the surface's typed
-  assertion vocabulary.
+  assertion vocabulary. Use `python3 tools/scaffold/new_fixture.py` to generate
+  a skeleton template with explicit `TODO` placeholders.
 - **Check it** — run `make validate` (or `python3 tools/validate/validate.py` directly).
-- **Document, test & refresh it** — update the relevant `docs/protocol-NN.md`
-  table (and the pack's `README.md` for a new CAP or surface), run
-  `make test` (or `python3 -m unittest discover tests` directly), then run
-  `make badge` so README.md's fixture-count badge reflects the new fixture.
-- **Cover the pack** — if these are the first fixtures in a protocol pack, add
-  that pack's dedicated `tests/test_pack_protocol_NN.py` file in the same
-  change (see "Pack-level test files" below).
+- **Keep the edit isolated** — give the fixture, payload, evidence record,
+  focused test and changelog fragment unique names. A fixture contribution
+  does not update a registry, root README count, shared `CHANGELOG.md`, pack
+  README table or central exact-fixture inventory.
+- **Test it** — add an offline focused test such as
+  `tests/test_fixture_<fixture-id>.py`, then run `make check` (or the
+  individual commands below). Keep protocol-pack baseline tests focused on
+  known required fixtures; do not add new exact pack-size assertions.
+- **Document it** — shared protocol tables and pack README files are curated
+  reference material. Maintainers update them separately when useful; they are
+  not required edits for an independent fixture contribution.
+- **Add a changelog fragment** — create a uniquely named file under
+  `changelog.d/protocol-NN/` (or `changelog.d/common/` for repository-wide
+  tooling). CI checks the fragment, and release notes are generated from
+  fragments without editing the shared changelog.
 
 ## Recording verification dates
 
@@ -54,20 +63,42 @@ near a day boundary ambiguous by up to a day, defeating that purpose.
    credentials. A link into GitHub (`github.com/.../blob/...` or
    `raw.githubusercontent.com/...`) must name a full commit SHA or a release
    tag, not a branch such as `master`, so it keeps describing what the
-   fixture was written against; documentation pages have no ref to pin. The
-   header comment (a `#`
+   fixture was written against; documentation pages have no ref to pin.
+   The host name in a `source_reference` URL may only contain ASCII letters,
+   digits, `.` and `-` without empty labels or percent-encoding (non-ASCII hosts
+   must be written in punycode). The header comment (a `#`
    comment block above the TOML body) explains, in prose, how the expected
    value was derived or observed — e.g. "built with the official
    `stellar-xdr` 28.0.0 crate against the CAP-0083 `StellarValue` type",
    not "looks right". If the header comment records *when* an observation
    was made, use the [date convention above](#recording-verification-dates).
+
+   The validator also rejects non-public URL hosts in `source_reference` and
+   non-public `endpointHost` values in verification evidence. It rejects
+   localhost and common local-only suffixes, explicitly denied IPv4 ranges,
+   and ambiguous noncanonical numeric IPv4 forms; bracketed IPv6 literals are
+   not accepted in `source_reference` URLs. This policy is checked offline
+   and does not resolve DNS, so it cannot detect a public-looking name such as
+   `127.0.0.1.nip.io` that resolves to a private address. DNS, redirect, and
+   runtime protections are outside this issue and belong to issue #390.
+   One exception keeps the capture tool's dry run working: a verification
+   record whose `network.name` is `local-mock` (what
+   `tools/evidence/capture_live.py --local-endpoint` writes when it is pointed
+   at the loopback mock server) may name `127.0.0.1` or `localhost` as its
+   `endpointHost`. No other non-public host is accepted, with or without that
+   label, and a record for a real network (`testnet`, `mainnet`, `futurenet`)
+   may never name a loopback host.
 3. **Define a stable ID.** Follow `p<protocol>-<surface>-<slug>` (e.g.
    `p28-xdr-cap85-external-ref-roundtrip`). IDs are lowercase, unique
    across the *entire* repository (the loader validates this across all
    `*.toml` files under a given `--fixtures-dir`, not just one file), and
    never renamed just because an implementation detail changed — if the
    semantic assertion itself changes, add a new fixture ID instead of
-   silently repurposing an old one.
+   silently repurposing an old one. To scaffold a skeleton fixture with the
+   required five-section header comment and explicit placeholders, run
+   `python3 tools/scaffold/new_fixture.py --surface <surface> --protocol <N> --id <id> --category <cat>`.
+   The generated skeleton intentionally fails validation until every placeholder
+   is replaced with verified evidence.
 4. **Create deterministic input.** No fixture may depend on ledger state
    that changes between runs (a current ledger sequence, "the latest
    anything") unless the assertion is explicitly scoped as a live-network
@@ -89,61 +120,48 @@ near a day boundary ambiguous by up to a day, defeating that purpose.
    fails CI rather than passing with a printed advisory. Add
    `--format json` for the same run as a single JSON document on stdout
    (see [README.md](README.md#validation)); the exit codes are unchanged.
-7. **Add/update documentation**: the relevant `docs/protocol-NN.md` table
-   and, if you added a new CAP or surface, the pack's `README.md`.
-8. **Run the repository tests**: `make test` — or
-   `python3 -m unittest discover tests` directly.
-9. **Refresh the fixture-count badge** in `README.md`: `make badge` — or
-   `python3 tools/badge/badge.py` directly. CI runs
-   `python3 tools/badge/badge.py --check` and fails if the committed badge
-   no longer matches the fixture tree (see
-   [README.md](README.md#fixtures-badge)).
-10. **If you populated a previously empty pack**, add that pack's
-    `tests/test_pack_protocol_NN.py` in this same change — see
-    "Pack-level test files" below. A pack-level test is *not* a substitute for
-    any of steps 6-9, and `tests/test_validate.py` does not cover it.
+7. **Add an isolated focused test** in a uniquely named module, for example
+   `tests/test_fixture_p30_xdr_example.py`. Do not update a central test file
+   with an exact fixture count or complete ID inventory for an ordinary
+   fixture addition.
+8. **Add a changelog fragment** such as
+   `changelog.d/protocol-30/p30-xdr-example.md`. Write a short Markdown bullet
+   describing the independently reviewable change. The fragment filename must
+   be unique; do not edit `CHANGELOG.md`.
+9. **Run the repository checks**: `make check` — or run `make validate`,
+   `make registry-check`, and `make test` individually. Registry outputs are
+   generated into temporary locations and are never committed in the pack.
 
-Before pushing, `make check` runs all of the above in one command, in
-the same order CI (`.github/workflows/validate.yml`) runs them.
+For a new structural evidence record, generate records into a temporary
+directory and copy only the file named for the new fixture ID into
+`protocol-NN/evidence/records/`. The generator checks the pack but its default
+output includes every fixture; do not stage or refresh unrelated records as
+part of an independent fixture contribution. Protocol 29 live records and
+Protocol 30 identity records still follow their existing evidence workflows.
+
+Before pushing, `make check` runs structural validation, deterministic
+temporary-registry validation and the test suite in the same order CI
+(`.github/workflows/validate.yml`) runs them. Pull request CI also requires a
+new changelog fragment when governed files change.
 
 > **Note**: Do not add a `manifest.toml` or similar discovery/enumeration file. The loader recursively treats every `*.toml` file under `--fixtures-dir` as a fixture, so a manifest `.toml` file would be mis-parsed as a malformed fixture and fail the run (see [README.md](README.md#repository-relationship)).
 
-## Pack-level test files
+## Focused fixture tests and pack invariants
 
-Every populated protocol pack ships with a dedicated pack-level test file,
-`tests/test_pack_protocol_NN.py`, next to the generic `tests/test_validate.py`.
-[`tests/test_pack_protocol_28.py`](tests/test_pack_protocol_28.py) is the
-existing example: a structural, offline suite (no network, no fixture
-execution) asserting that the pack matches its own documented inventory, for
-example that
+Each contribution should add a focused offline test in its own uniquely named
+module. Tests for a new fixture should check its specific parsing, bytes,
+evidence binding or independent codec behavior. They must use test-only data
+when they exercise synthetic inputs and must not present synthetic inputs as
+protocol conformance evidence.
 
-- every fixture under `protocol-NN/` targets `protocol = NN` and carries a
-  `source_reference`;
-- the set of fixture IDs per surface matches the pack's documented inventory
-  exactly;
-- fixture IDs named in the `## [Unreleased]` section of `CHANGELOG.md` still
-  exist, or are explicitly marked removed/deprecated;
-- the pack's own documented invariants hold (for protocol-28, the "no fixture
-  claims CAP-0086" gap guard, and the "protocol-27 is still intentionally
-  empty" policy check).
-
-This is separate from `tests/test_validate.py`, which only proves the generic
-format rules. The validator cannot know which fixtures a given pack is
-*supposed* to contain — the pack-level file is what keeps a pack's
-`docs/protocol-NN.md`, its `README.md`, `CHANGELOG.md`, and its actual
-`protocol-NN/` directory from drifting apart. (The "Protocol version range"
-note in the [Fixture schema](#fixture-schema) section covers the related case
-of a mistyped `protocol` value passing structural validation.)
-
-**When you populate a new protocol pack** — for example
-[`protocol-27/README.md`](protocol-27/README.md), which anticipates exactly
-this future change — add the equivalent `tests/test_pack_protocol_NN.py` in
-the same change that adds the pack's first fixtures. Model it on the
-protocol-28 file: replace `EXPECTED_IDS_BY_SURFACE` with your pack's verified
-inventory, assert `protocol = NN` for every fixture, and drop the invariants
-that only make sense for a different or empty pack. No workflow change is
-needed — CI already discovers the file through
-`python3 -m unittest discover tests`.
+Existing pack tests continue to protect required baseline fixtures and
+protocol-specific release gates. They may require a known fixture to remain
+present, but ordinary fixture contributions must not edit a shared test file
+to expand an exact count or complete inventory. Pack README tables and
+`docs/protocol-NN.md` tables are curated, non-exhaustive reference examples;
+maintainers may update them separately. This leaves duplicate-ID checks,
+schema validation, evidence checks, pack limits and release assertions in
+force without making every addition edit the same files.
 
 No fixture should be merged solely because it makes some consumer's CI
 green. If you cannot pin down the exact expected wire representation or
@@ -250,8 +268,8 @@ Per-surface body (everything else in the file):
 
 | Surface | Fields |
 |---|---|
-| `xdr` | `type` (currently `"StellarValue"`, `"ContractExecutable"` or `"ScVal"`), `kind` (`"decode-success"` \| `"decode-failure"` \| `"roundtrip"` \| `"encode-equals"`), `value_base64`, `expected_base64` (only for `encode-equals`) |
-| `rpc` | `method` (`"get-network"` \| `"get-latest-ledger"`), one or more `[[assert]]` tables (`{kind, field, value?, expected_type?}`) |
+| `xdr` | `type` (currently `"ContractExecutable"`, `"LedgerEntry"`, `"ScVal"`, `"StellarValue"`, `"TransactionEnvelope"`, `"LedgerHeader"` or `"LedgerCloseMeta"`), `kind` (`"decode-success"` \| `"decode-failure"` \| `"roundtrip"` \| `"encode-equals"`), `value_base64`, `expected_base64` (only for `encode-equals`) |
+| `rpc` | `method` (`"get-network"` \| `"get-latest-ledger"` \| `"get-health"` \| `"get-version-info"` \| `"get-fee-stats"` \| `"get-ledger-entries"` \| `"get-transaction"` \| `"get-ledgers"` \| `"get-transactions"` \| `"get-events"`), one or more `[[assert]]` tables (`{kind, field, value?, expected_type?, values?, min?, max?}`), optional `[request]` table |
 | `soroban` | `source_account`, `contract_id`, `function`, `sequence_number`, optional `[[args]]` tables (`{kind, value?}`; kinds `"bool"`, `"u32"`, `"i32"`, `"u64"`, `"i64"`, `"i128"`, `"u128"`, `"i256"`, `"u256"`, `"void"`, `"duration"`, `"timepoint"`, `"symbol"`, `"string"`, `"bytes"`, `"address"`, `"vec"`, `"map"`; `void` omits `value`, `vec`/`map` nest at most 8 levels), `[expect]` (`{kind = "simulation-success"}` or `{kind = "simulation-error", message_contains?}`) |
 
 ### Unknown top-level fields
@@ -283,10 +301,49 @@ issue/PR against `Protocol-Canary`'s `canary-xdr` crate first (see its own
 `CONTRIBUTING.md`), and only add the fixture here once that support exists
 and is released.
 
-The same applies to an RPC `method` outside the `get-network` |
-`get-latest-ledger` pair the table above lists: open an issue/PR against
-`Protocol-Canary`'s `canary-rpc` crate first, and only add the fixture here
-once that support exists and is released.
+The same applies to an RPC `method` outside the methods the table above lists:
+open an issue/PR against `Protocol-Canary`'s `canary-rpc` crate first, and only
+add the fixture here once that support exists and is released.
+
+### The engine-vocabulary vector
+
+The names this repository's validator accepts — XDR types and kinds, RPC
+methods, RPC assertion kinds, Soroban expectation kinds and the surfaces —
+must be exactly the names `Protocol-Canary`'s parsers accept. The shared
+list is `tests/fixtures/engine-vocabulary.json`: one array per vocabulary,
+the engine source file each array was read from, and the `engineCommit` (a
+full 40-character commit SHA) they were read at.
+`tests/test_engine_vocabulary_parity.py` compares every array with
+`tools/validate/validate.py`'s constant and with the matching enum in
+`schemas/fixture-v1.schema.json`, so a name the engine accepts but the
+validator rejects — or the other way round — fails the test suite by name
+instead of surfacing later as a fixture one side accepts and the other
+rejects.
+
+To update the vector when the engine changes:
+
+1. Read the engine sources named next to each array in the vector
+   (`crates/canary-xdr/src/decoder.rs`, `crates/canary-xdr/src/runner.rs`,
+   `crates/canary-rpc/src/request.rs`, `crates/canary-rpc/src/runner.rs`,
+   `crates/canary-soroban/src/runner.rs`, `crates/canary-core/src/model.rs`)
+   at the `Protocol-Canary` commit you are moving to.
+2. Rewrite the affected arrays and set `engineCommit` to that commit's full
+   SHA. Only names the parser accepts belong in an array: a name a contract
+   document describes but the parser rejects goes into
+   `contractOnlyNotImplemented` instead.
+3. Change `tools/validate/validate.py`'s constant and the matching enum in
+   `schemas/fixture-v1.schema.json` in the same pull request, and update the
+   documents that list the vocabulary (`README.md`, the per-surface table
+   above, `docs/contracts.md`).
+4. Run `python3 -m unittest discover tests`; the parity test must pass
+   before the pull request is opened.
+
+A name the engine's parser accepts but this repository's validator does not
+yet accept is recorded in `engineOnlyNotYetAccepted`, together with the
+engine commit that added it. That list is documentation only — the parity
+test does not compare it — and moving the pin to that commit is a
+deliberate change that has to update the arrays, the validator and the
+schema together.
 
 ## What never belongs in a fixture
 
@@ -333,13 +390,35 @@ rules therefore apply to every change:
 
 Both rules are repository contracts, not style advice: a fixture that breaks
 one fails `make validate` (and therefore CI), and the archive and registry
-tools reject the pack before it can be released.
+tools reject the pack before it can be released. The full procedure for
+packaging, verifying, attesting, and publishing a pack release is documented in
+[`docs/releasing.md`](docs/releasing.md).
+
+## Pack limits
+
+Fixture packs are subject to extraction limits approved under decision D-06
+(CF-02 section 7 and CF-06 section 6 in `Protocol-Canary`), enforced
+identically by `tools/validate/validate.py`, `tools/registry/generate.py`,
+and `tools/pack/pack.py`:
+
+- **File count**: at most 2,000 member files per pack.
+- **Total uncompressed size**: at most 16 MiB (16,777,216 bytes) across all
+  pack members.
+- **Per-file size**: at most 1 MiB (1,048,576 bytes) for any individual pack
+  member.
+- **Path depth**: at most 8 `/`-separated segments for any member path relative
+  to the pack root (including the file name).
+
+Pack members are defined by CF-02 section 2: every `*.toml` file (excluding
+anything under `.git`), plus every payload file referenced by `input_file` or
+`expected_file`. Non-member files (such as `README.md`) are outside the pack
+and do not count toward these limits during validation.
 
 ## Deprecating a fixture
 
 Do not silently delete a fixture that is still referenced by a released
 `Protocol-Canary` version's tests or documentation. Mark it deprecated in
-its header comment with the reason, note it in `CHANGELOG.md`, and remove
+its header comment with the reason, add a changelog fragment, and remove
 it in a later, separate change once nothing depends on it.
 
 Note that deprecation is communicated **only** via this header comment
@@ -364,36 +443,80 @@ Quick reference for what contributors hit most often. Each line is the error as
 | `duplicate fixture id '...': already defined in ...` | Two fixtures share an `id`. Ids must be unique across the whole tree — rename the new one. |
 | `unexpected key(s) '...' in 'expect'; canary-soroban accepts only ['kind', 'message_contains']` | Unlike the top level of a fixture, `[expect]` is closed: `canary-soroban` rejects an unknown key there. Usually a typo (`message_contain`) or a field that belongs at the top level. |
 | `expect.message_contains must be a string, got ...` / `expect.message_contains must not be empty; ...` | The loader reads the field with `toml::Value::as_str`, so a non-string is silently dropped and an empty string matches every message — either way the fixture asserts less than it appears to. Quote the needle, or omit the key entirely to assert only that the simulation fails. |
-| `README.md's fixtures badge is stale; run ...` | You added or removed a `*.toml`, so the fixture count in README.md is now wrong. Run `make badge` and commit the result. |
+| `field 'expected_base64' is only allowed for kind 'encode-equals', not 'roundtrip'` | `expected_base64` states the expected encoding, and only an `encode-equals` fixture has one; the loader rejects the field for every other kind. Use `kind = "encode-equals"`, or drop the field. |
+| `registry output must be outside the pack directory` | Registry files are generated into temporary locations and are not fixture source files. Use `python3 tools/registry/generate.py protocol-30 --output "$TMPDIR/registry.json"` or `--stdout`; do not add a registry to the pack. |
+| The generated registries differ between runs | Check for files changing during generation or nondeterministic generator behavior. CI requires two isolated outputs to be byte-identical and validates the registry against the current fixtures and payloads. |
+| Need an empty registry example | Protocol 27 is currently an intentionally empty pack. To inspect its schema-valid empty registry, run `python3 tools/registry/generate.py protocol-27 --allow-empty --protocol 27 --stdout`. This command does not add or verify any Protocol 27 fixture behavior. |
 | `missing required field '...'` with no obvious cause | Historically a typo'd duplicate of the intended field (e.g. `soure_reference`). Unknown keys are now rejected outright and named — see [Unknown top-level fields](#unknown-top-level-fields). |
 
-`make check` runs these in CI's order (`validate` → `badge-check` → `test`) and
+`make check` runs these in CI's order (`validate` → `registry-check` → `test`) and
 stops at the first failure, so fix and re-run after each change rather than
 chasing several reported errors at once.
 
-## Updating CHANGELOG.md
+## Changelog fragments
 
-Every user-visible change — a new fixture, a validator behavior change, new
-tooling — gets an entry under `CHANGELOG.md`'s `## [Unreleased]` section in
-the same pull request that makes the change.
-
-Each entry must include a link to the pull request that introduced it, so a
-reader can jump straight from the changelog line to the review discussion
-and the diff:
-
-```markdown
-- `p28-xdr-example` — what the fixture checks.
-  ([PR #123](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/123))
-```
-
-If a change is pushed directly to `main` without a pull request, link the
-introducing commit instead:
+The root `CHANGELOG.md` retains the historical shared entries that predate
+this workflow. New changes use one uniquely named fragment per contribution,
+so separate PRs do not edit the same file. Use a path under the affected pack,
+for example `changelog.d/protocol-30/p30-xdr-example.md`; use
+`changelog.d/common/<unique-slug>.md` for a repository-wide tooling change.
+The fragment contains a short Markdown bullet, for example:
 
 ```markdown
-- Something else. ([abc1234](https://github.com/StellarCanary/ProtocolCanary-Fixtures/commit/abc1234))
+- Add an offline fixture for the independently verified XDR edge case.
 ```
 
-A changelog entry without one of these links is not ready for review.
+Do not include an unassigned PR number. The GitHub PR and commit provide the
+review provenance. The release workflow sorts the fragments by UTF-8 path and
+generates a deterministic versioned release changelog asset. Fragments are
+additive and remain in the repository after release; contributors do not
+rewrite or remove earlier entries.
+
+### Automated CHANGELOG validation (rule [F-055])
+
+Pull request CI validates that a new changelog fragment is present whenever a
+pull request modifies governed files:
+
+- **Governed paths** requiring a fragment:
+  - Protocol packs (`protocol-*/`)
+  - Schemas (`schemas/`)
+  - Tools and scripts (`tools/`)
+- **Exempt paths** that do not require an entry when changed on their own:
+  - Documentation (`docs/`, root `README.md`, `CONTRIBUTING.md`, `SECURITY.md`)
+  - Tests (`tests/`)
+  - CI workflows (`.github/`)
+  - Repository configuration (`Makefile`, `.gitignore`, `.gitattributes`)
+
+If a pull request modifies governed files without adding a uniquely named
+fragment, the pull request CI job will fail. Editing `CHANGELOG.md` alone does
+not satisfy this check.
+
+#### Opting out with the `no-changelog` label
+
+If a pull request touches governed files but represents an internal refactoring,
+code cleanup, or other non-user-facing change that does not warrant a changelog
+entry, apply the **`no-changelog`** label to the pull request. CI reads pull
+request labels from the event payload and bypasses the changelog check when
+`no-changelog` is present.
+
+#### Checking changelog status locally
+
+Contributors can check changelog compliance locally before opening or pushing a
+PR:
+
+```bash
+# Compare working branch against origin/main:
+python3 tools/validate/check_changelog.py --base origin/main
+
+# Or check specific changed files:
+python3 tools/validate/check_changelog.py protocol-28/xdr/fixture.toml \
+  changelog.d/protocol-28/p28-xdr-example.md
+
+# Or via make:
+make check-changelog
+```
+
+CI requires the fragment filename to be unique and its content to be non-empty.
 
 ## Development setup
 
@@ -403,9 +526,8 @@ Python 3.11+ standard library (`tomllib`), so there is nothing to install.
 For convenience, a `Makefile` wraps the commands CI runs:
 
 - `make validate` — structural fixture validation.
-- `make badge` — regenerates README.md's fixture-count badge.
-- `make badge-check` — fails if that badge is stale.
 - `make test` — the repository test suite.
+- `make check-changelog` — verify a new changelog fragment is present for governed changes.
 - `make check-links` — check fixture source reference links across all packs.
 - `make coverage` — the test suite under branch coverage of `tools/`, failing
   below `.coveragerc`'s threshold. Needs the development-only dependency
@@ -415,6 +537,21 @@ For convenience, a `Makefile` wraps the commands CI runs:
 
 The underlying commands work identically if run directly, so `make` is
 not a requirement for contributing — it only saves typing.
+
+## Linting
+
+CI runs `ruff check .` with the rules in `ruff.toml`, using the pinned
+version (Ruff 0.17.2). To run it locally:
+
+```
+pip install ruff==0.17.2
+ruff check .          # report findings
+ruff check . --fix    # apply the safe automatic fixes
+```
+
+A new Python file has to pass `ruff check .`. A genuine exception goes in
+`ruff.toml` with a one-line reason, not in a blanket `# noqa`. Formatting
+(`ruff format`) is not enforced.
 
 ## Coverage
 
@@ -443,6 +580,33 @@ or simply `make coverage`. `coverage` is a development tool only: the test
 suite itself has no third-party dependencies and must keep working without it.
 When the baseline is deliberately raised, update `fail_under` and the baseline
 comment in `.coveragerc` in the same change.
+
+## Cross-platform and multi-Python CI matrix
+
+In addition to the primary validation job on `ubuntu-latest` with Python `3.11.16`
+and the single-platform branch coverage job, CI (`.github/workflows/validate.yml`)
+runs a cross-platform and multi-Python validation matrix (`validate-matrix`)
+covering:
+
+- `windows-latest` with Python `3.11`
+- `macos-latest` with Python `3.11`
+- `ubuntu-latest` with Python `3.12`
+- `ubuntu-latest` with Python `3.13`
+
+(On Windows and macOS, `"3.11"` floats to the latest available prebuilt 3.11
+binary because CPython 3.11.10+ is in source-only security-fix status and
+`actions/python-versions` only publishes prebuilt binaries for Ubuntu at
+3.11.16).
+
+Each matrix cell runs the same validation suite as the primary job:
+structural fixture validation, generated-registry checks, verification record
+checks, and the unit test suite.
+
+This matrix ensures that fixtures, schemas, tooling (`tools/`), and tests
+remain strictly portable across operating systems (normalizing paths with
+`/` separators, using UTF-8 text encoding, avoiding Windows reserved filenames,
+and handling CRLF vs LF line endings deterministically) and compatible with
+newer Python releases.
 
 ## Weekly engine-drift check
 
@@ -510,4 +674,28 @@ python3 tools/validate/check_source_links.py --summary-file summary.md
 The script prints a markdown table with `URL`, `Fixture File`, and `Result`
 (`OK`, `Failed`, or `Inconclusive`). HTTP 429 rate limits are classified as
 inconclusive and do not trigger a non-zero exit code.
+
+### Address policy: public destinations only
+
+Fixture files are contributor-controlled content, but the scheduled job runs
+with the repository runner's network, so the checker only ever contacts
+publicly routable internet hosts. Before **every** request -- the first URL,
+every redirect hop, and the empty-POST fallback used after an HTTP 405 -- the
+destination's host is resolved with `socket.getaddrinfo` and the request is
+refused (`Failed (refused: non-public address)`) if **any** answer is not
+globally routable. Refused categories: loopback, private, link-local
+(`169.254.0.0/16`, `fe80::/10`), unique-local (`fc00::/7`), carrier-grade NAT
+(`100.64.0.0/10`), multicast, reserved and unspecified addresses, after
+unwrapping IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`). IP literals in all
+supported notations are recognised without any DNS query, including decimal,
+ hexadecimal and octal IPv4 forms (`http://2130706433/`, `http://0x7f.1/`,
+`http://0177.0.0.1/`) and bracketed IPv6 (`http://[::1]/`).
+
+The socket then dials the exact address that was validated, under the
+original host name (so TLS server name indication and certificate
+verification are unaffected); the name is never resolved a second time, so a
+changed DNS answer cannot redirect the connection after validation. The
+policy is enforced in code and defaults to strict: there is no command-line
+flag or environment variable that can weaken the job's policy -- tests that
+need to reach a loopback test server inject a permissive policy in-process.
 

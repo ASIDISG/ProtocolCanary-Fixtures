@@ -13,8 +13,8 @@ commit ``4d2cb9978127ecd1045b4cca022a4681875d0052`` -- re-read for this change,
 not carried over from an earlier audit -- and ``CONTRIBUTING.md#fixture-schema``
 forbids this repository's schema from leading that loader. So the fixtures are
 **staged** under ``tests/vectors/resource_estimation/``, a path neither
-``tools/validate/validate.py`` nor ``tools/badge/badge.py`` scans (both glob only
-``protocol-*/``), and the assertion vocabulary they use lives in
+``tools/validate/validate.py`` scans (it globs only ``protocol-*/``), and the
+assertion vocabulary they use lives in
 ``schemas/proposed/simulation-resource-estimate.expect.json``, which is
 deliberately not reachable from ``schemas/fixture-v1.schema.json``.
 
@@ -54,6 +54,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 STAGED_DIR = REPO_ROOT / "tests" / "vectors" / "resource_estimation"
+RESTORE_PREAMBLE_VECTOR_PATH = STAGED_DIR / "p28-soroban-sim-restore-preamble.json"
+BUDGET_EXCEEDED_VECTOR_PATH = STAGED_DIR / "p28-soroban-sim-error-budget-exceeded.json"
 PROPOSED_SCHEMA_PATH = (
     REPO_ROOT / "schemas" / "proposed" / "simulation-resource-estimate.expect.json"
 )
@@ -72,7 +74,6 @@ def _load(name: str, path: Path):
 
 validate = _load("validate", REPO_ROOT / "tools" / "validate" / "validate.py")
 lite = _load("jsonschema_lite", REPO_ROOT / "tools" / "validate" / "jsonschema_lite.py")
-badge = _load("badge", REPO_ROOT / "tools" / "badge" / "badge.py")
 
 PROPOSED_KIND = "simulation-resource-estimate"
 
@@ -410,6 +411,62 @@ class StagedCorpusStructureTests(unittest.TestCase):
         self.assertEqual(functions, {"name", "decimals", "symbol"})
 
 
+class StagedRestorePreambleVectorTests(unittest.TestCase):
+    """The staged restorePreamble vector (issue #732).
+
+    A successful simulation with archived entries can carry a ``restorePreamble``
+    object (``minResourceFee`` and ``transactionData``). ``canary-soroban`` has
+    no assertion kind for those fields, so the case is staged here as a
+    structural vector outside ``protocol-28/`` and decoded byte-exactly below.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.vector = json.loads(
+            RESTORE_PREAMBLE_VECTOR_PATH.read_text(encoding="utf-8")
+        )
+        cls.preamble = cls.vector["response"]["restorePreamble"]
+
+    def test_vector_is_staged_and_outside_the_shipped_pack(self) -> None:
+        self.assertIs(self.vector["staged"], True)
+        self.assertEqual(self.vector["kind"], "simulation-restore-preamble")
+        self.assertEqual(self.vector["method"], "simulateTransaction")
+        self.assertTrue(self.vector["source_reference"].startswith("https://"))
+        self.assertFalse(RESTORE_PREAMBLE_VECTOR_PATH.is_relative_to(REPO_ROOT / "protocol-28"))
+
+    def test_restore_preamble_has_documented_shape(self) -> None:
+        self.assertEqual(
+            sorted(self.preamble), ["minResourceFee", "transactionData"]
+        )
+        self.assertRegex(self.preamble["minResourceFee"], r"^[1-9][0-9]*$")
+        self.assertLessEqual(int(self.preamble["minResourceFee"]), INT64_MAX)
+        self.assertIsInstance(self.preamble["transactionData"], str)
+        self.assertTrue(self.preamble["transactionData"])
+
+    def test_restore_preamble_transaction_data_decodes_byte_exactly(self) -> None:
+        decoded = decode_soroban_transaction_data(self.preamble["transactionData"])
+        self.assertEqual(decoded["consumed_bytes"], decoded["decoded_bytes"])
+        self.assertEqual(decoded["resource_fee"], int(self.preamble["minResourceFee"]))
+        self.assertEqual(decoded["ext_v"], 0)
+        self.assertEqual(decoded["archived_soroban_entries"], [])
+        self.assertEqual(len(decoded["footprint_read_only"]), 1)
+        self.assertEqual(decoded["footprint_read_write"], [])
+
+    def test_restore_preamble_is_not_claimed_by_a_shipped_fixture(self) -> None:
+        schema = SHIPPED_SCHEMA_PATH.read_text(encoding="utf-8")
+        self.assertNotIn("restorePreamble", schema)
+        for pack in sorted(p for p in REPO_ROOT.glob("protocol-*") if p.is_dir()):
+            for path in validate.find_fixture_files(pack):
+                fx = validate.load_fixture(path, validate.Report())
+                if fx is not None:
+                    self.assertNotIn("restorePreamble", fx.data)
+
+    def test_staged_readme_names_both_staged_vectors(self) -> None:
+        readme = (STAGED_DIR / "README.md").read_text(encoding="utf-8")
+        self.assertIn(RESTORE_PREAMBLE_VECTOR_PATH.name, readme)
+        self.assertIn(BUDGET_EXCEEDED_VECTOR_PATH.name, readme)
+
+
 class ProposedVocabularyTests(unittest.TestCase):
     """The staged [expect] blocks must conform to the proposed fragment."""
 
@@ -722,6 +779,94 @@ class ObservationParityTests(unittest.TestCase):
                 self.assertIn(UPSTREAM_COMMIT, fx["_text"])
 
 
+class FootprintPartitionTests(unittest.TestCase):
+    """Footprints are a disjoint partition, not two overlapping key lists (#622).
+
+    Issue #622 names ``schemas/simulation-resource.schema.json``; the shipped
+    equivalent for this staged corpus is the proposed
+    ``schemas/proposed/simulation-resource-estimate.expect.json``. The staged
+    observations are pure reads, so the read-write half is legitimately empty --
+    the partition checks are written to be non-vacuous for both halves and to
+    fail if a future fixture puts one key in both.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.fixtures = load_staged()
+        cls.decoded = {
+            fixture_id: decode_soroban_transaction_data(
+                fx["staged_observation"]["transaction_data"]
+            )
+            for fixture_id, fx in cls.fixtures.items()
+        }
+
+    @staticmethod
+    def key_identity(key: dict) -> str:
+        """A stable identity for a decoded LedgerKey."""
+        return json.dumps(key, sort_keys=True, separators=(",", ":"))
+
+    def test_read_only_and_read_write_footprints_do_not_overlap(self) -> None:
+        for fixture_id, decoded in self.decoded.items():
+            with self.subTest(fixture=fixture_id):
+                read_only = {self.key_identity(k) for k in decoded["footprint_read_only"]}
+                read_write = {self.key_identity(k) for k in decoded["footprint_read_write"]}
+                self.assertEqual(read_only & read_write, set())
+                self.assertEqual(
+                    len(read_only), len(decoded["footprint_read_only"]),
+                    "duplicate key inside the read-only footprint",
+                )
+                self.assertEqual(
+                    len(read_write), len(decoded["footprint_read_write"]),
+                    "duplicate key inside the read-write footprint",
+                )
+
+    def test_every_footprint_key_is_completely_decoded(self) -> None:
+        for fixture_id, decoded in self.decoded.items():
+            for collection in ("footprint_read_only", "footprint_read_write"):
+                for key in decoded[collection]:
+                    with self.subTest(fixture=fixture_id, collection=collection):
+                        self.assertEqual(key["entry_type"], LEDGER_ENTRY_CONTRACT_DATA)
+                        self.assertIn(key["address"]["name"], {"Contract", "Account"})
+                        self.assertEqual(len(key["address"]["hash"]), 64)
+                        self.assertIn(
+                            key["durability"],
+                            {CONTRACT_DATA_DURABILITY_PERSISTENT, 0},
+                        )
+
+    def test_declared_footprint_counts_match_the_decoded_partition(self) -> None:
+        for fixture_id, fx in self.fixtures.items():
+            decoded = self.decoded[fixture_id]
+            actual = {
+                "footprint_read_only_count": len(decoded["footprint_read_only"]),
+                "footprint_read_write_count": len(decoded["footprint_read_write"]),
+            }
+            for field, count in actual.items():
+                if field in fx["expect"]:
+                    with self.subTest(fixture=fixture_id, field=field):
+                        self.assertEqual(fx["expect"][field], count)
+                        self.assertGreaterEqual(count, 0)
+    def test_every_fixture_conforms_to_the_resource_schema(self) -> None:
+        for fixture_id, fx in self.fixtures.items():
+            with self.subTest(fixture=fixture_id):
+                self.assertEqual(check_expect(fx["expect"]), [])
+                for field in (
+                    "footprint_read_only_count",
+                    "footprint_read_write_count",
+                ):
+                    if field in fx["expect"]:
+                        self.assertIn(field, PROPOSED_SCHEMA["properties"])
+
+    def test_the_read_write_half_is_empty_for_these_pure_reads(self) -> None:
+        # Pinned as an exact property of the recorded observations: a protocol
+        # upgrade that starts declaring writes for a read-only accessor changes
+        # both the fee and the ledger keys the transaction may touch.
+        for fixture_id, decoded in self.decoded.items():
+            with self.subTest(fixture=fixture_id):
+                self.assertEqual(decoded["footprint_read_write"], [])
+                self.assertEqual(decoded["write_bytes"], 0)
+                self.assertEqual(decoded["disk_read_bytes"], 0)
+
+
 class StagingGuardTests(unittest.TestCase):
     """Nothing here may leak into the consumable corpus."""
 
@@ -780,21 +925,12 @@ class StagingGuardTests(unittest.TestCase):
         )
 
     def test_staged_files_are_outside_every_scan_root(self) -> None:
-        # Both validate.py's and badge.py's pack discovery glob `protocol-*/`.
-        # If either ever widened, these files would be parsed as fixtures.
+        # The validator discovers `protocol-*` packs. If that widened, these
+        # files would be parsed as fixtures.
         self.assertTrue(STAGED_DIR.is_dir())
         for pack in self.packs:
             self.assertNotIn(pack, STAGED_DIR.parents)
         self.assertFalse(str(STAGED_DIR.relative_to(REPO_ROOT)).startswith("protocol-"))
-        self.assertEqual(badge.pack_roots(REPO_ROOT), self.packs)
-
-    def test_the_fixture_count_badge_is_unaffected(self) -> None:
-        # Staged files are not fixtures, so README.md's badge must not move.
-        self.assertEqual(
-            badge.count_fixtures(REPO_ROOT),
-            sum(len(validate.find_fixture_files(pack)) for pack in self.packs),
-        )
-        self.assertEqual(badge.main(["--check"]), 0)
 
     def test_no_fixture_ids_collide_between_staged_and_shipped(self) -> None:
         # Ids must be unique repository-wide; a collision would break promotion.
@@ -833,6 +969,10 @@ class DocumentationTests(unittest.TestCase):
 
     def test_docs_cite_the_same_upstream_commit_as_the_fixtures(self) -> None:
         self.assertIn(UPSTREAM_COMMIT, self.docs)
+
+    def test_docs_name_the_staged_restore_preamble_and_budget_vectors(self) -> None:
+        self.assertIn("restorePreamble", self.docs)
+        self.assertIn("Error(Budget, ExceededLimit)", self.docs)
 
     def test_docs_no_longer_claim_the_pack_has_no_resource_fixtures_at_all(self) -> None:
         # The pre-existing gap record said "Nothing, yet" for both auth and

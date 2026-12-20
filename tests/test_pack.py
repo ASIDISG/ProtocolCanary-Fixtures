@@ -8,9 +8,10 @@ Run with: python3 -m unittest discover tests
 from __future__ import annotations
 
 import contextlib
-import gzip
+import datetime
 import hashlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -32,7 +33,7 @@ class Scratch(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
 
-    def build(self, name: str = "out", version: str = "1.0.0") -> "pack.ArchiveInfo":
+    def build(self, name: str = "out", version: str = "1.0.0") -> pack.ArchiveInfo:
         pack_dir = self.root / "pack"
         if not pack_dir.exists():
             support.write_pack(self.root)
@@ -287,6 +288,7 @@ class ReadAndWriteFailureTests(Scratch):
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             cwd=self.root,
         )
         self.assertEqual(run.returncode, 0, run.stderr)
@@ -308,6 +310,7 @@ class ReadAndWriteFailureTests(Scratch):
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             cwd=self.root,
         )
         self.assertEqual(run.returncode, 1)
@@ -336,6 +339,294 @@ class ReadAndWriteFailureTests(Scratch):
         self.assertTrue(
             (self.root / "dist" / "protocolcanary-fixtures-1.0.0.tar.gz").is_file()
         )
+
+
+class VerifiedPackTests(Scratch):
+    def write_evidence(self, *, outcome: str = "matched", bad_hash: bool = False) -> None:
+        pack_dir = self.root / "pack"
+        scanned = pack.generate.scan_pack(pack_dir)
+        registry = pack.generate.build_registry(scanned)
+        records = pack_dir / "evidence" / "records"
+        records.mkdir(parents=True)
+        for fixture in registry["fixtures"]:
+            digest = hashlib.sha256(scanned[fixture["path"]]).hexdigest()
+            if bad_hash:
+                digest = "0" * 64
+            record = {
+                "verificationVersion": 1,
+                "fixtureId": fixture["id"],
+                "fixtureSha256": digest,
+                "method": "structural",
+                "checkedAt": datetime.datetime.now(datetime.UTC).strftime(
+                    "%Y-%m-%dT%H:%M:%SZ"
+                ),
+                "verifier": {"name": "test", "version": "1"},
+                "outcome": outcome,
+            }
+            (records / f"{fixture['id']}.json").write_text(
+                json.dumps(record), encoding="utf-8"
+            )
+
+    def run_verified(self) -> int:
+        return pack.main(
+            [
+                str(self.root / "pack"),
+                "--version",
+                "1.0.0",
+                "--output-dir",
+                str(self.root / "dist"),
+                "--verified",
+            ]
+        )
+
+    def setUp(self) -> None:
+        super().setUp()
+        support.write_pack(self.root)
+
+    def test_verified_pack_requires_evidence(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.run_verified(), 1)
+        self.assertFalse((self.root / "dist").exists())
+
+    def test_verified_pack_accepts_matching_passing_evidence(self) -> None:
+        self.write_evidence()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.run_verified(), 0)
+        self.assertTrue((self.root / "dist" / "protocolcanary-fixtures-1.0.0.tar.gz").is_file())
+
+    def test_verified_pack_rejects_mismatched_hashes_and_failed_outcomes(self) -> None:
+        for bad_hash, outcome in ((True, "matched"), (False, "mismatched")):
+            with self.subTest(bad_hash=bad_hash, outcome=outcome):
+                evidence = self.root / "pack" / "evidence"
+                if evidence.exists():
+                    __import__("shutil").rmtree(evidence)
+                self.write_evidence(bad_hash=bad_hash, outcome=outcome)
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(self.run_verified(), 1)
+
+    def test_verified_pack_rejects_zero_fixtures(self) -> None:
+        empty = self.root / "empty"
+        empty.mkdir()
+        with self.assertRaisesRegex(pack.PackError, "zero fixtures"):
+            pack.check_verified_evidence(empty)
+
+    def write_protocol29_live_evidence(self, pack_dir: Path) -> None:
+        import datetime
+
+        fixture_dir = pack_dir / "rpc"
+        fixture_dir.mkdir(parents=True)
+        fixture_id = "p29-rpc-version-info-protocol-29"
+        fixture = (
+            f'id = "{fixture_id}"\n'
+            "protocol = 29\n"
+            'surface = "rpc"\n'
+            'category = "network"\n'
+            'description = "version info identifies Protocol 29"\n'
+            'source_reference = "https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getVersionInfo"\n'
+            'method = "get-version-info"\n\n'
+            '[[assert]]\nkind = "field-equals"\nfield = "protocolVersion"\nvalue = 29\n'
+        )
+        fixture_path = fixture_dir / f"{fixture_id}.toml"
+        fixture_path.write_text(fixture, encoding="utf-8")
+        fixture_hash = hashlib.sha256(fixture_path.read_bytes()).hexdigest()
+        checked_at = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        networks = {
+            "testnet": (
+                "soroban-testnet.stellar.org",
+                "Test SDF Network ; September 2015",
+            ),
+            "futurenet": (
+                "rpc-futurenet.stellar.org",
+                "Test SDF Future Network ; October 2022",
+            ),
+        }
+        for network, (host, passphrase) in networks.items():
+            capture_dir = pack_dir / "evidence" / "live" / network / "captures"
+            record_dir = pack_dir / "evidence" / "live" / network / "records"
+            capture_dir.mkdir(parents=True)
+            record_dir.mkdir(parents=True)
+            capture = {
+                "capturedAt": checked_at,
+                "endpointHost": host,
+                "request": {"jsonrpc": "2.0", "id": 2, "method": "getVersionInfo"},
+                "response": {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "result": {"protocolVersion": 29},
+                },
+            }
+            (capture_dir / "get-version-info.json").write_text(
+                json.dumps(capture), encoding="utf-8"
+            )
+            network_capture = {
+                "capturedAt": checked_at,
+                "endpointHost": host,
+                "request": {"jsonrpc": "2.0", "id": 1, "method": "getNetwork"},
+                "response": {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {"passphrase": passphrase, "protocolVersion": 29},
+                },
+            }
+            (capture_dir / "get-network.json").write_text(
+                json.dumps(network_capture), encoding="utf-8"
+            )
+            record = {
+                "verificationVersion": 1,
+                "fixtureId": fixture_id,
+                "fixtureSha256": fixture_hash,
+                "method": "live-read-only",
+                "checkedAt": checked_at,
+                "verifier": {"name": "test", "version": "1"},
+                "outcome": "matched",
+                "network": {
+                    "name": network,
+                    "passphrase": passphrase,
+                    "observedProtocol": 29,
+                },
+                "endpointHost": host,
+                "evidenceRef": (
+                    f"{pack_dir.name}/evidence/live/{network}/captures/get-version-info.json"
+                ),
+            }
+            (record_dir / f"{fixture_id}.json").write_text(
+                json.dumps(record), encoding="utf-8"
+            )
+
+    def test_protocol29_verified_pack_requires_both_network_captures(self) -> None:
+        pack_dir = self.root / "protocol-29"
+        pack_dir.mkdir()
+        self.write_protocol29_live_evidence(pack_dir)
+        pack.check_verified_evidence(pack_dir)
+
+        futurenet_records = pack_dir / "evidence" / "live" / "futurenet" / "records"
+        __import__("shutil").rmtree(futurenet_records)
+        with self.assertRaisesRegex(pack.PackError, "Testnet and Futurenet"):
+            pack.check_verified_evidence(pack_dir)
+
+    def test_protocol29_verified_pack_rejects_stale_live_records(self) -> None:
+        pack_dir = self.root / "protocol-29"
+        pack_dir.mkdir()
+        self.write_protocol29_live_evidence(pack_dir)
+        for record_path in (pack_dir / "evidence" / "live").rglob("records/*.json"):
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+            record["checkedAt"] = "2020-01-01T00:00:00Z"
+            record_path.write_text(json.dumps(record), encoding="utf-8")
+        with self.assertRaisesRegex(pack.PackError, "30-day freshness"):
+            pack.check_verified_evidence(pack_dir)
+
+
+class CompressionFormatTests(Scratch):
+    """Issue #598: pack validation rejects archives with wrong compression.
+
+    A ProtocolCanary fixture archive is always a gzip-compressed tar (CF-06).
+    ``verify_archive.extract_safely`` opens archives with ``mode="r|gz"``, so
+    a plain (uncompressed) tar stream, a corrupt gzip header, or a bare gzip
+    file that wraps non-tar data are all *unreadable* rather than merely
+    *invalid*: the tool raises ``UnreadableArchive`` before it can inspect any
+    entry.  Every test here cleans up its temporary archive via the ``Scratch``
+    base class.
+    """
+
+    def _make_plain_tar(self, name: str = "plain.tar") -> Path:
+        """Write a valid fixture pack as a plain (non-gzip) tar archive."""
+        pack_dir = support.write_pack(self.root)
+        members, _, _ = pack.collect_members(pack_dir)
+        archive = self.root / name
+        raw = io.BytesIO()
+        with tarfile.open(fileobj=raw, mode="w:", format=tarfile.PAX_FORMAT) as tf:
+            for entry_name, data in sorted(members.items()):
+                info = tarfile.TarInfo(entry_name)
+                info.size = len(data)
+                info.mtime = 0
+                tf.addfile(info, io.BytesIO(data))
+        archive.write_bytes(raw.getvalue())
+        return archive
+
+    def test_uncompressed_tar_is_unreadable_by_the_safe_extractor(self) -> None:
+        archive = self._make_plain_tar()
+        dest = self.root / "dest"
+        dest.mkdir()
+        with self.assertRaises(support.verify_archive.UnreadableArchive) as caught:
+            support.verify_archive.extract_safely(archive, dest)
+        self.assertIn("cannot read the archive", str(caught.exception))
+
+    def test_uncompressed_tar_is_rejected_by_verify_archive(self) -> None:
+        archive = self._make_plain_tar()
+        with self.assertRaises(support.verify_archive.UnreadableArchive) as caught:
+            support.verify_archive.verify_archive(archive)
+        self.assertIn("cannot read the archive", str(caught.exception))
+
+    def test_uncompressed_tar_exit_code_is_2_via_cli(self) -> None:
+        # The CLI documents exit code 2 for an unusable (unreadable) archive.
+        archive = self._make_plain_tar()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = support.verify_archive.main([str(archive)])
+        self.assertEqual(code, 2)
+        self.assertIn("error:", err.getvalue())
+
+    def test_bare_gzip_wrapping_non_tar_data_is_unreadable(self) -> None:
+        # A gzip stream that does not contain a valid tar is also rejected.
+        import gzip as _gzip
+
+        archive = self.root / "not_a_tar.tar.gz"
+        raw = io.BytesIO()
+        with _gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as gz:
+            gz.write(b"this is not a tar archive at all\n" * 10)
+        archive.write_bytes(raw.getvalue())
+
+        dest = self.root / "dest2"
+        dest.mkdir()
+        with self.assertRaises(support.verify_archive.UnreadableArchive) as caught:
+            support.verify_archive.extract_safely(archive, dest)
+        self.assertIn("cannot read the archive", str(caught.exception))
+
+    def test_truncated_gzip_archive_is_rejected_with_format_error(self) -> None:
+        # A gzip file truncated mid-stream cannot be decoded.
+        info = self.build()
+        truncated = self.root / "truncated.tar.gz"
+        full = info.path.read_bytes()
+        truncated.write_bytes(full[: len(full) // 2])
+
+        dest = self.root / "dest3"
+        dest.mkdir()
+        with self.assertRaises(support.verify_archive.UnreadableArchive) as caught:
+            support.verify_archive.extract_safely(truncated, dest)
+        self.assertIn("cannot read the archive", str(caught.exception))
+
+    def test_verified_main_scans_and_builds_registry_once(self) -> None:
+        from unittest import mock
+
+        out_dir = self.root / "dist_once"
+        with (
+            mock.patch.object(pack, "check_verified_evidence", return_value=({"a.toml": b"x"}, {"protocol": 28, "packDigest": "0" * 64, "fixtures": []})),
+            mock.patch.object(pack.generate, "scan_pack", wraps=pack.generate.scan_pack) as scan_spy,
+            mock.patch.object(pack.generate, "build_registry", wraps=pack.generate.build_registry) as reg_spy,
+        ):
+            code = pack.main([str(self.root / "dummy"), "--version", "1.0.0", "--output-dir", str(out_dir), "--verified"])
+        self.assertEqual(code, 0)
+        self.assertEqual(scan_spy.call_count, 0)
+        self.assertEqual(reg_spy.call_count, 0)
+
+    def test_bom_prefixed_fixture_in_protocol29_live_evidence(self) -> None:
+        import datetime
+
+        bom_pack = self.root / "p29_bom"
+        bom_pack.mkdir()
+        fixture = bom_pack / "xdr" / "sample.toml"
+        fixture.parent.mkdir()
+        fixture.write_bytes(b"\xef\xbb\xbfid = 'p29-sample'\nprotocol = 29\n")
+        # _check_protocol29_live_evidence should parse BOM-prefixed TOML without TOMLDecodeError
+        with self.assertRaises(pack.PackError) as caught:
+            pack._check_protocol29_live_evidence(
+                bom_pack,
+                {"fixtures": [{"id": "p29-sample", "path": "xdr/sample.toml"}]},
+                {"p29-sample": "0" * 64},
+                [],
+                datetime.datetime.now(datetime.UTC),
+            )
+        self.assertNotIn("could not read", str(caught.exception))
 
 
 if __name__ == "__main__":

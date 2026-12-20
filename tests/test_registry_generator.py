@@ -99,7 +99,7 @@ def fixture_toml(fixture_id: str, protocol: int = 28, extra: str = "") -> bytes:
         f'category = "cap-0083"\ndescription = "d {fixture_id}"\n'
         f'type = "StellarValue"\nkind = "decode-success"\nvalue_base64 = "AAAAAA=="\n'
         f"{extra}"
-    ).encode("utf-8")
+    ).encode()
 
 
 class PackCase(unittest.TestCase):
@@ -181,14 +181,16 @@ class GoldenVectorTests(PackCase):
         extras[".git/ignored.toml"] = b"not = [valid toml\n"
         self.assertEqual(generate.generate(self.make_pack(extras)), GOLDEN_REGISTRY)
 
-    def test_regenerating_over_an_existing_registry_is_idempotent(self) -> None:
+    def test_repeated_external_registry_output_is_idempotent(self) -> None:
         pack = self.make_pack(GOLDEN_FILES)
+        output = self.base / "registry-v1.json"
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(generate.main([str(pack)]), 0)
-            first = (pack / "registry-v1.json").read_bytes()
-            self.assertEqual(generate.main([str(pack)]), 0)
-        self.assertEqual((pack / "registry-v1.json").read_bytes(), first)
+            self.assertEqual(generate.main([str(pack), "--output", str(output)]), 0)
+            first = output.read_bytes()
+            self.assertEqual(generate.main([str(pack), "--output", str(output)]), 0)
+        self.assertEqual(output.read_bytes(), first)
         self.assertEqual(first.decode("utf-8"), GOLDEN_REGISTRY)
+        self.assertFalse((pack / "registry-v1.json").exists())
 
     def test_the_digest_changes_when_the_pack_changes(self) -> None:
         counter = iter(range(100))
@@ -436,6 +438,29 @@ class InvalidPackTests(PackCase):
             "does not exist",
         )
 
+    def test_registry_generation_with_spaces_in_paths(self) -> None:
+        """The registry generator handles spaces in directory and file paths."""
+        space_files = {
+            "xdr space dir/a.toml": A_TOML,
+            "rpc space dir/b.toml": B_TOML,
+            "xdr space dir/a.bin": PAYLOAD,
+        }
+        pack = self.make_pack(space_files, "pack with spaces in root")
+        raw_registry = generate.generate(pack)
+        registry = json.loads(raw_registry)
+
+        self.assertEqual(registry["registryVersion"], 1)
+        self.assertEqual(registry["protocol"], 28)
+        self.assertEqual(len(registry["fixtures"]), 2)
+
+        paths = [f["path"] for f in registry["fixtures"]]
+        self.assertIn("rpc space dir/b.toml", paths)
+        self.assertIn("xdr space dir/a.toml", paths)
+
+        xdr_fixture = next(f for f in registry["fixtures"] if f["id"] == "p28-xdr-a")
+        self.assertEqual(xdr_fixture["payloads"][0]["path"], "xdr space dir/a.bin")
+        self.assertTrue(registry["packDigest"].startswith("sha256:"))
+
     def test_a_payload_reference_that_escapes_the_pack(self) -> None:
         for reference in ("../secret.bin", "a/../../x", "/etc/passwd", "C:/x.bin", "a\\\\b.bin"):
             self.assert_invalid(
@@ -626,14 +651,12 @@ class CommandLineTests(PackCase):
             code = generate.main(list(argv))
         return code, out.getvalue(), err.getvalue()
 
-    def test_writes_registry_v1_json_into_the_pack_by_default(self) -> None:
+    def test_default_output_is_canonical_json_on_stdout(self) -> None:
         pack = self.make_pack(GOLDEN_FILES)
         code, out, _ = self.run_main(str(pack))
         self.assertEqual(code, 0)
-        self.assertIn("registry-v1.json", out)
-        self.assertEqual(
-            (pack / "registry-v1.json").read_bytes(), GOLDEN_REGISTRY.encode("utf-8")
-        )
+        self.assertEqual(out, GOLDEN_REGISTRY)
+        self.assertFalse((pack / "registry-v1.json").exists())
 
     def test_output_flag_writes_elsewhere(self) -> None:
         pack = self.make_pack(GOLDEN_FILES)
@@ -641,6 +664,14 @@ class CommandLineTests(PackCase):
         code, _, _ = self.run_main(str(pack), "--output", str(target))
         self.assertEqual(code, 0)
         self.assertEqual(target.read_bytes(), GOLDEN_REGISTRY.encode("utf-8"))
+        self.assertFalse((pack / "registry-v1.json").exists())
+
+    def test_output_inside_the_pack_is_rejected(self) -> None:
+        pack = self.make_pack(GOLDEN_FILES)
+        code, out, err = self.run_main(str(pack), "--output", str(pack / "registry-v1.json"))
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("registry output must be outside the pack directory", err)
         self.assertFalse((pack / "registry-v1.json").exists())
 
     def test_an_invalid_pack_exits_nonzero_and_writes_nothing(self) -> None:
@@ -710,6 +741,121 @@ class CommandLineTests(PackCase):
         with self.assertRaises(SystemExit) as caught:
             self.run_main(str(pack), "--stdout", "--output", str(self.base / "x.json"))
         self.assertEqual(caught.exception.code, 2)
+
+    # --- F-098 (issue #370): --allow-empty baseline registry generation ---
+
+    def test_allow_empty_requires_protocol(self) -> None:
+        empty_pack = self.make_pack({}, "empty")
+        code, out, err = self.run_main(str(empty_pack), "--allow-empty")
+        self.assertEqual(code, 1)
+        self.assertIn("--allow-empty requires --protocol N", err)
+
+    def test_allow_empty_rejects_invalid_protocol(self) -> None:
+        empty_pack = self.make_pack({}, "empty")
+        for bad in ("0", "-1", "29.5", "abc"):
+            with self.subTest(protocol=bad):
+                code, out, err = self.run_main(
+                    str(empty_pack), "--allow-empty", "--protocol", bad
+                )
+                self.assertEqual(code, 1)
+                self.assertIn("--protocol must be a positive integer", err)
+
+    def test_allow_empty_rejects_conflicting_directory_protocol(self) -> None:
+        empty_p29 = self.make_pack({}, "protocol-29")
+        code, out, err = self.run_main(
+            str(empty_p29), "--allow-empty", "--protocol", "28"
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("--protocol 28 conflicts with pack directory name", err)
+
+    def test_allow_empty_rejects_conflicting_fixture_protocol(self) -> None:
+        pack = self.make_pack(GOLDEN_FILES, "custom_pack")
+        code, out, err = self.run_main(
+            str(pack), "--allow-empty", "--protocol", "29"
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("--protocol 29 conflicts with fixture protocol 28", err)
+
+    def test_unauthorized_empty_pack_refused(self) -> None:
+        empty_pack = self.make_pack({}, "empty")
+        code, out, err = self.run_main(str(empty_pack))
+        self.assertEqual(code, 1)
+        self.assertIn("the pack contains no *.toml fixture files", err)
+
+    def test_allow_empty_generates_canonical_empty_registry(self) -> None:
+        empty_pack = self.make_pack({}, "protocol-29")
+        code, out, err = self.run_main(
+            str(empty_pack), "--allow-empty", "--protocol", "29", "--stdout"
+        )
+        self.assertEqual(code, 0, err)
+        expected = json.dumps(
+            {
+                "registryVersion": 1,
+                "protocol": 29,
+                "fixtures": [],
+                "packDigest": "sha256:"
+                + hashlib.sha256(b"canary-pack-v1\n").hexdigest(),
+            },
+            indent=2,
+            ensure_ascii=False,
+        ) + "\n"
+        self.assertEqual(out, expected)
+
+    def test_protocol_without_allow_empty(self) -> None:
+        pack = self.make_pack(GOLDEN_FILES)
+        # Invalid protocol without allow_empty
+        for bad in ("0", "-1", "abc", "28.5"):
+            code, out, err = self.run_main(str(pack), "--protocol", bad)
+            self.assertEqual(code, 1)
+            self.assertIn("--protocol must be a positive integer", err)
+        # Valid protocol without allow_empty
+        code, out, err = self.run_main(str(pack), "--protocol", "28", "--stdout")
+        self.assertEqual(code, 0)
+
+    def test_direct_api_validation(self) -> None:
+        empty_pack = self.make_pack({}, "empty")
+        with self.assertRaisesRegex(generate.PackError, "--allow-empty requires --protocol N"):
+            generate.generate(empty_pack, allow_empty=True, protocol=None)
+        with self.assertRaisesRegex(generate.PackError, "--protocol must be a positive integer"):
+            generate.generate(empty_pack, allow_empty=True, protocol=-1)
+        with self.assertRaisesRegex(generate.PackError, "--allow-empty requires --protocol N"):
+            generate.build_registry({}, allow_empty=True, protocol=None)
+        with self.assertRaisesRegex(generate.PackError, "--protocol must be a positive integer"):
+            generate.build_registry({}, allow_empty=True, protocol=-1)
+
+    def test_duplicate_required_capabilities_rejected(self) -> None:
+        fixture = (
+            b'id = "p28-xdr-dup-caps"\n'
+            b'surface = "xdr"\n'
+            b'category = "valid"\n'
+            b'description = "Duplicate capabilities"\n'
+            b'protocol = 28\n'
+            b'required_capabilities = ["cap-a", "cap-a"]\n'
+        )
+        with self.assertRaisesRegex(generate.PackError, "must not contain duplicates"):
+            generate.build_registry({"xdr/dup.toml": fixture})
+
+    def test_main_with_output_scans_pack_once(self) -> None:
+        pack = self.make_pack(
+            {
+                "xdr/one.toml": (
+                    b'id = "p28-xdr-one"\n'
+                    b'surface = "xdr"\n'
+                    b'category = "valid"\n'
+                    b'description = "One fixture"\n'
+                    b"protocol = 28\n"
+                )
+            },
+            "protocol-28",
+        )
+        output = pack.parent / "out-registry-v1.json"
+        with unittest.mock.patch.object(
+            generate, "scan_pack", wraps=generate.scan_pack
+        ) as mock_scan:
+            code, out, err = self.run_main(str(pack), "--output", str(output))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(mock_scan.call_count, 1)
+        self.assertTrue(output.is_file())
 
 
 if __name__ == "__main__":

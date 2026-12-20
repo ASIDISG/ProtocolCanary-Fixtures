@@ -4,7 +4,7 @@
 ![ProtocolCanary-Fixtures](assets/ProtocolCanary-Fixtures-banner.svg)
 
 
-[![Validate](https://github.com/StellarCanary/ProtocolCanary-Fixtures/actions/workflows/validate.yml/badge.svg)](https://github.com/StellarCanary/ProtocolCanary-Fixtures/actions/workflows/validate.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE) <!-- fixtures-badge:start -->[![Fixtures: 23](https://img.shields.io/badge/fixtures-23-blue.svg)](#protocol-packs)<!-- fixtures-badge:end -->
+[![Validate](https://github.com/StellarCanary/ProtocolCanary-Fixtures/actions/workflows/validate.yml/badge.svg)](https://github.com/StellarCanary/ProtocolCanary-Fixtures/actions/workflows/validate.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 Canonical compatibility fixtures for Stellar Protocol Canary.
 
@@ -106,11 +106,23 @@ release tags, commits and the network passphrases) is in
 [`docs/upstream-matrix.md`](docs/upstream-matrix.md); the same information as
 data is in [`upstream-matrix.json`](upstream-matrix.json).
 
+The command-line behavior, exit codes, and output streams of repository tools
+are documented in [`docs/tools.md`](docs/tools.md).
+
+The scheduled job that keeps the live read-only RPC evidence fresh -- its
+schedule, the endpoints it calls, the captures and verification records it
+writes, and how it fails -- is described in
+[`docs/live-verification.md`](docs/live-verification.md); Protocol 29's
+separate Testnet/Futurenet workflow is described in
+[`docs/protocol-29-live-verification.md`](docs/protocol-29-live-verification.md).
+
 ## Protocol packs
 
 | Pack | Status | Notes |
 |---|---|---|
-| [`protocol-28/`](protocol-28/) | Active | CAP-0083, CAP-0085 (XDR); Protocol 28 RPC identity; a Soroban simulation smoke fixture. Fixture counts by surface: **4 xdr, 1 rpc, 1 soroban** (6 total). See [`docs/protocol-28.md`](docs/protocol-28.md). |
+| [`protocol-30/`](protocol-30/) | Testnet candidate | One live RPC identity fixture; not full Protocol 30 support. See [verification](docs/protocol-30-live-verification.md). |
+| [`protocol-29/`](protocol-29/) | Published | One RPC version-info fixture, still applicable to Futurenet. Historical Testnet records are preserved. |
+| [`protocol-28/`](protocol-28/) | Active | CAP-0083, CAP-0085 (XDR); Protocol 28 RPC identity; a Soroban simulation smoke fixture. The fixture set grows with each contribution, so this table does not repeat fixture counts: see [`protocol-28/README.md`](protocol-28/README.md) and [`docs/protocol-28.md`](docs/protocol-28.md). The complete inventory is the generated canonical registry, which is not committed in a source checkout; print it with `python3 tools/registry/generate.py protocol-28 --stdout`. |
 | [`protocol-27/`](protocol-27/) | Not yet populated | **0 fixtures.** See [`protocol-27/README.md`](protocol-27/README.md) — fixtures are added only after their upstream behavior is independently verified, never as placeholders. |
 
 Pack directories are named **`protocol-<N>`**, where `<N>` is the Stellar
@@ -163,9 +175,14 @@ but the format supports them. See
 [`CONTRIBUTING.md`](CONTRIBUTING.md#fixture-schema) for the fuller field
 table.
 
-**Currently supported RPC methods.** The `rpc` surface accepts only two
-methods today — `get-network` and `get-latest-ledger`, the same pair listed
-in [`CONTRIBUTING.md`](CONTRIBUTING.md#fixture-schema)'s per-surface table.
+**Currently supported RPC methods.** The `rpc` surface accepts the ten
+methods the engine's `canary-rpc` crate parses — `get-network`,
+`get-latest-ledger`, `get-health`, `get-version-info`, `get-fee-stats`,
+`get-ledger-entries`, `get-transaction`, `get-ledgers`, `get-transactions`
+and `get-events` — the same set listed in
+[`CONTRIBUTING.md`](CONTRIBUTING.md#fixture-schema)'s per-surface table, and
+pinned together with the engine commit it was read from in
+[`tests/fixtures/engine-vocabulary.json`](tests/fixtures/engine-vocabulary.json).
 Stellar RPC exposes many more (for example `getTransaction`); a fixture
 naming any other method is rejected by the validator. Adding support for
 another method is a `Protocol-Canary` change first (its `canary-rpc` crate),
@@ -190,8 +207,9 @@ table.
 | `rpc` | `[[assert]].kind` | `field-exists` | The method's response contains the named `field`. |
 | `rpc` | `[[assert]].kind` | `field-absent` | The response does not contain the named `field`. |
 | `rpc` | `[[assert]].kind` | `field-equals` | The named `field` equals `value` exactly. |
-| `rpc` | `[[assert]].kind` | `field-type` | The named `field` has the JSON type named by `expected_type`. |
-| `rpc` | `[[assert]].kind` | `field-number-range` | The named `field` is a numeric value within `min` and/or `max` (engine commit `4418690`, contract `ca-01-rpc-requests-and-assertions.md`). |
+| `rpc` | `[[assert]].kind` | `field-type` | The named `field` has the JSON type named by `expected_type` (`string`, `number`, `integer`, `bool`, `object`, `array` or `null`). |
+| `rpc` | `[[assert]].kind` | `field-number-range` | The named `field` is a numeric value within `min` and/or `max` (the engine spelling of the `field-range` contract requirement). |
+| `rpc` | `[[assert]].kind` | `field-one-of` | The named `field` exactly equals one of the non-empty `values` array. |
 | `soroban` | `[expect].kind` | `simulation-success` | `simulateTransaction` succeeds with no error. |
 | `soroban` | `[expect].kind` | `simulation-error` | `simulateTransaction` fails — optionally requiring `message_contains` to appear in the error message. |
 
@@ -211,7 +229,13 @@ an upstream XDR definition, or an official release/API reference — and
 carries a header comment explaining what was verified, how, and (for
 anything involving a live network call) when and against which endpoint.
 No fixture asserts a value that isn't traceable to an authoritative
-upstream source; see [`CONTRIBUTING.md`](CONTRIBUTING.md).
+upstream source; see [`CONTRIBUTING.md`](CONTRIBUTING.md). The full procedure
+for packaging, verifying, attesting, and publishing a pack release is documented
+in [`docs/releasing.md`](docs/releasing.md).
+
+Published pack release archives and manifests also carry cryptographically
+signed build provenance attestations; see [`SECURITY.md`](SECURITY.md#build-provenance-and-attestation)
+for verification instructions.
 
 ## Validation
 
@@ -225,9 +249,8 @@ python3 tools/validate/validate.py
 Validates schema conformance, unique IDs, protocol/surface enums, source
 references, and referenced-file existence for every fixture in the repo.
 This is structural validation only — it never executes a compatibility
-check itself. CI (`.github/workflows/validate.yml`) runs it, plus
-`python3 -m unittest discover tests` and a fixtures-badge freshness check,
-on every push and pull request.
+check itself. CI (`.github/workflows/validate.yml`) runs it, generated-registry
+checks and `python3 -m unittest discover tests` on every push and pull request.
 
 Pass `--format json` to get the same run as one machine-readable document on
 stdout, with nothing on stderr, so CI and other tooling can ingest it
@@ -291,25 +314,6 @@ fixture-parser conformance corpus (24 accept/reject vectors, one of which is del
 unparseable TOML), which is parser input rather than protocol behavior. It is
 checked by [`tests/test_conformance_vectors.py`](tests/test_conformance_vectors.py),
 and is likewise outside every `protocol-*/` scan root.
-
-### Fixtures badge
-
-The badge at the top of this file reports the repository's current total
-fixture count. Its number is **generated, not hand-maintained**:
-
-```bash
-python3 tools/badge/badge.py            # regenerate README.md in place
-python3 tools/badge/badge.py --check    # exit non-zero if the badge is stale
-```
-
-[`tools/badge/badge.py`](tools/badge/badge.py) counts every `*.toml` file
-under the `protocol-*/` packs using the same discovery rule as
-`tools/validate/validate.py`, then rewrites only the region of README.md
-between its `<!-- fixtures-badge:start -->` / `<!-- fixtures-badge:end -->`
-markers (`make badge` / `make badge-check` are the equivalent shortcuts).
-CI runs the `--check` form on every push and pull request, so adding or
-removing a fixture without regenerating the badge fails the build rather
-than silently leaving a stale number at the top of the README.
 
 ## Contributing
 

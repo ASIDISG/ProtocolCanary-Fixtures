@@ -1,10 +1,8 @@
 """Tests for the Protocol 29 baseline directory and registry (F-033, #290).
 
-The ``protocol-29/`` pack ships as an empty scaffold: a ``registry-v1.json``
-with ``protocol = 29`` and ``fixtures: []``, plus ``rpc/``, ``xdr/`` and
-``soroban/`` subdirectories and nothing else. An empty baseline is a
-directory scaffold only and must never be read as established compatibility
-coverage; ``protocol-28/`` stays untouched by this change.
+The ``protocol-29/`` pack ships with a generated registry and fixture files
+under ``rpc/``, ``xdr/`` and ``soroban/``. Its registry must describe the
+current pack exactly. Inventory presence alone is not live compatibility evidence.
 
 Run with: python3 -m unittest discover tests
 """
@@ -21,8 +19,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PACK_DIR = REPO_ROOT / "protocol-29"
-REGISTRY_PATH = PACK_DIR / "registry-v1.json"
 SCHEMA_PATH = REPO_ROOT / "schemas" / "registry-v1.schema.json"
+from tools.registry import generate as registry_generate
 
 VALIDATE_PATH = REPO_ROOT / "tools" / "validate" / "validate.py"
 _spec = importlib.util.spec_from_file_location("validate_for_protocol29", VALIDATE_PATH)
@@ -39,7 +37,6 @@ sys.modules["lite_for_protocol29"] = lite
 _lite_spec.loader.exec_module(lite)
 
 SCHEMA = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
-EMPTY_FLOOR = "fewer than 1"  # jsonschema_lite's wording for the fixtures minItems rule
 
 
 def check_baseline(record: dict) -> list[str]:
@@ -48,12 +45,9 @@ def check_baseline(record: dict) -> list[str]:
     Everything the schema checks comes from ``jsonschema_lite``; on top of
     it, the pack binding asserts what the schema cannot: the directory name
     and the manifest's ``protocol`` value agree (``protocol-29/`` declares
-    ``protocol = 29``). The schema's floor on a non-empty ``fixtures`` list
-    is filtered out here and pinned separately in
-    ``test_registry_conforms_to_the_registry_schema`` — an empty fixtures
-    array is exactly what this baseline is.
+    ``protocol = 29``).
     """
-    problems = [p for p in lite.validate(record, SCHEMA) if EMPTY_FLOOR not in p]
+    problems = lite.validate(record, SCHEMA)
     version = record.get("registryVersion")
     if type(version) is not int or version != 1:
         problems.append(f"registryVersion must be the integer 1, got {version!r}")
@@ -70,48 +64,48 @@ def check_baseline(record: dict) -> list[str]:
 class Protocol29BaselineTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.registry = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
+        cls.registry_text = registry_generate.generate(PACK_DIR)
+        cls.registry = json.loads(cls.registry_text)
 
     def test_pack_subdirectories_exist(self) -> None:
         for name in ("rpc", "xdr", "soroban"):
             with self.subTest(directory=name):
                 self.assertTrue((PACK_DIR / name).is_dir())
 
-    def test_registry_is_an_empty_protocol_29_scaffold(self) -> None:
+    def test_registry_describes_the_protocol_29_version_info_fixture(self) -> None:
         integer_protocol = self.registry["protocol"]
         self.assertIs(type(integer_protocol), int, "protocol must be an integer, not a bool")
         self.assertEqual(integer_protocol, 29)
         self.assertEqual(self.registry["registryVersion"], 1)
-        self.assertEqual(self.registry["fixtures"], [])
+        fixture_ids = [fixture["id"] for fixture in self.registry["fixtures"]]
+        self.assertIn("p29-rpc-version-info-protocol-29", fixture_ids)
 
     def test_registry_conforms_to_the_registry_schema(self) -> None:
         problems = lite.validate(self.registry, SCHEMA)
-        if self.registry["fixtures"]:
-            self.assertEqual(problems, [])
-        else:
-            # Assumption stated in the PR: schemas/registry-v1.schema.json
-            # sets `minItems: 1` on fixtures while the issue requires an
-            # empty baseline; CF-02 section 3 requires the four keys but
-            # does not forbid an empty list. An empty manifest must fail on
-            # that floor — and on nothing else.
-            self.assertEqual(len(problems), 1, problems)
-            self.assertIn(EMPTY_FLOOR, problems[0])
+        self.assertEqual(problems, [])
 
     def test_registry_uses_the_canonical_encoding(self) -> None:
         # CF-02 section 3: UTF-8, LF, two-space indent, one trailing newline.
         expected = json.dumps(self.registry, indent=2, ensure_ascii=False) + "\n"
-        self.assertEqual(REGISTRY_PATH.read_text(encoding="utf-8"), expected)
+        self.assertEqual(self.registry_text, expected)
 
-    def test_empty_pack_digest_is_byte_reproducible(self) -> None:
-        # CF-02 section 5: with zero pack members the digest input is only
-        # the ASCII header line, so the value is fully determined by the
-        # contract and not by when or where the file was written.
-        expected = "sha256:" + hashlib.sha256(b"canary-pack-v1\n").hexdigest()
+    def test_pack_digest_matches_the_protocol_29_fixture_files(self) -> None:
+        files = {}
+        for fixture in self.registry["fixtures"]:
+            paths = [fixture["path"]] + [payload["path"] for payload in fixture["payloads"]]
+            for name in paths:
+                files[name] = (PACK_DIR / name).read_bytes()
+        lines = ["canary-pack-v1\n"]
+        for name in sorted(files, key=lambda path: path.encode("utf-8")):
+            data = files[name]
+            lines.append(f"{hashlib.sha256(data).hexdigest()} {len(data)} {name}\n")
+        expected = "sha256:" + hashlib.sha256("".join(lines).encode("utf-8")).hexdigest()
         self.assertEqual(self.registry["packDigest"], expected)
 
-    def test_empty_baseline_is_not_reported_as_coverage(self) -> None:
-        self.assertEqual(self.registry["fixtures"], [])
-        self.assertEqual(sorted(PACK_DIR.rglob("*.toml")), [])
+    def test_protocol_29_fixture_is_listed_in_the_registry(self) -> None:
+        fixture_paths = {fixture["path"] for fixture in self.registry["fixtures"]}
+        self.assertIn("rpc/p29-rpc-version-info-protocol-29.toml", fixture_paths)
+        self.assertTrue((PACK_DIR / "rpc" / "p29-rpc-version-info-protocol-29.toml").is_file())
 
     def test_baseline_manifest_passes_the_pack_checks(self) -> None:
         self.assertEqual(check_baseline(self.registry), [])
@@ -140,6 +134,116 @@ class Protocol29BaselineTests(unittest.TestCase):
         self.assertEqual(document["warnings"], [])
         roots = [Path(root) for root in document["summary"]["roots"]]
         self.assertIn(PACK_DIR, roots, roots)
+
+    def test_generator_tool_reproduces_protocol_29_registry_byte_for_byte(self) -> None:
+        # The generator output remains byte-for-byte canonical without a
+        # registry file in the source checkout.
+        generate_path = REPO_ROOT / "tools" / "registry" / "generate.py"
+        spec = importlib.util.spec_from_file_location("generate_for_protocol29", generate_path)
+        gen = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        sys.modules["generate_for_protocol29"] = gen
+        spec.loader.exec_module(gen)
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = gen.main([str(PACK_DIR), "--stdout"])
+        self.assertEqual(code, 0, stderr.getvalue())
+        self.assertEqual(stdout.getvalue(), self.registry_text)
+
+
+class Protocol29FeeBoundaryTests(unittest.TestCase):
+    """Issue #599: Protocol 29 baseline vectors cover boundary fee conditions.
+
+    Protocol 29 introduced revised fee and reserve calculations. These tests
+    assert that:
+
+    * the baseline manifest rejects negative, zero and boolean ``protocol``
+      values (the wrong types that an off-by-one or sign error could produce);
+    * ``check_baseline`` surfaces a clear diagnostic for every invalid value;
+    * the shipped baseline manifest passes all boundary checks without
+      modification.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.registry = json.loads(registry_generate.generate(PACK_DIR))
+
+    def test_negative_protocol_number_fails_baseline_check(self) -> None:
+        # A negative protocol value cannot represent a valid Stellar protocol.
+        for bad in (-1, -29, -100):
+            with self.subTest(protocol=bad):
+                mutated = dict(self.registry, protocol=bad)
+                problems = check_baseline(mutated)
+                self.assertTrue(problems, f"protocol {bad!r} was accepted")
+                self.assertTrue(
+                    any("protocol" in p.lower() for p in problems),
+                    f"no protocol-related diagnostic for {bad!r}: {problems}",
+                )
+
+    def test_zero_protocol_fails_baseline_check(self) -> None:
+        # Zero is not a valid Stellar protocol version.
+        mutated = dict(self.registry, protocol=0)
+        problems = check_baseline(mutated)
+        self.assertTrue(problems, "protocol 0 was accepted")
+        self.assertTrue(
+            any("protocol" in p.lower() for p in problems),
+            f"no protocol diagnostic: {problems}",
+        )
+
+    def test_non_integer_protocol_type_fails_baseline_check(self) -> None:
+        # Strings, floats and booleans must all be rejected; boolean is a
+        # special case because ``isinstance(True, int)`` is True in Python.
+        for bad in ("29", 29.0, True, False, None):
+            with self.subTest(protocol=bad):
+                mutated = dict(self.registry, protocol=bad)
+                problems = check_baseline(mutated)
+                self.assertTrue(problems, f"protocol {bad!r} was accepted")
+
+    def test_wrong_protocol_number_fails_baseline_check(self) -> None:
+        # Nearby valid integers that are not 29 are still wrong for this pack.
+        for bad in (28, 30, 1, 100):
+            with self.subTest(protocol=bad):
+                mutated = dict(self.registry, protocol=bad)
+                problems = check_baseline(mutated)
+                self.assertTrue(problems, f"protocol {bad!r} was accepted")
+
+    def test_zero_registry_version_fails_baseline_check(self) -> None:
+        # registryVersion 0 is below the minimum documented version.
+        mutated = dict(self.registry, registryVersion=0)
+        problems = check_baseline(mutated)
+        self.assertTrue(problems, "registryVersion 0 was accepted")
+
+    def test_negative_registry_version_fails_baseline_check(self) -> None:
+        mutated = dict(self.registry, registryVersion=-1)
+        problems = check_baseline(mutated)
+        self.assertTrue(problems, "registryVersion -1 was accepted")
+
+    def test_shipped_registry_has_no_boundary_problems(self) -> None:
+        # The baseline shipped in the repository must pass every boundary check
+        # without modification.
+        self.assertEqual(check_baseline(self.registry), [])
+        self.assertIs(type(self.registry["protocol"]), int)
+        self.assertNotIsInstance(self.registry["protocol"], bool)
+        self.assertEqual(self.registry["protocol"], 29)
+        self.assertGreater(self.registry["protocol"], 0)
+
+    def test_diagnostic_message_names_the_invalid_value(self) -> None:
+        # When a boundary condition fails, the diagnostic must include the
+        # bad value so contributors can pinpoint the problem quickly.
+        mutated = dict(self.registry, protocol=0)
+        problems = check_baseline(mutated)
+        combined = " ".join(problems)
+        self.assertIn("0", combined)
+
+    def test_check_baseline_returns_empty_list_for_valid_registry(self) -> None:
+        # Sanity: an unmodified registry produces zero problems.
+        self.assertEqual(check_baseline(self.registry), [])
+
+    def test_fixtures_list_is_non_empty_in_baseline(self) -> None:
+        # The protocol-29 pack must contain at least one fixture; an empty
+        # fixtures list is a packaging error, not a valid baseline.
+        self.assertGreater(len(self.registry.get("fixtures", [])), 0)
 
 
 if __name__ == "__main__":

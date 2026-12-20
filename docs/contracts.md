@@ -6,22 +6,25 @@ The interfaces this repository shares with `Protocol-Canary` and
 This page lists what each contract asks of this repository. It does not repeat
 the rules; read the linked contract before implementing anything.
 
-Most of the work below does not exist yet. Until a unit is implemented, the
-current behavior is the one described in the README and `CONTRIBUTING.md`.
-Implemented so far: the shared conformance vectors (`tests/vectors/cf-02/`,
-checked by `tests/test_cf02_vectors.py`), which is CF-02-A; the registry JSON
-Schema; and the registry generator (`tools/registry/generate.py`,
-`make registry`), which is CF-02-B and CF-02-C. The generated
-`registry-v1.json` is not committed yet: that, and the CI freshness check that
-goes with it, is CF-02-E. Also still open: CF-02-D (the registry validator
-rules), CF-02-F (the Rust pack walker and digest that must match CF-02-A) and
-CF-02-H (`.gitattributes` pinning LF for pack files).
+The shared conformance vectors (`tests/vectors/cf-02/`, checked by
+`tests/test_cf02_vectors.py`) implement CF-02-A. The registry-v1 JSON Schema,
+generator, validator and registry comparison tool are implemented. Protocol 28, Protocol 29 and
+Protocol 30 registries are generated from pack contents and are not committed
+in the source checkout. On every push and pull request,
+`tools/registry/check_all.py` writes each populated pack registry twice to
+isolated temporary paths, requires byte-identical output, and validates the
+registry schema, fixture set, payloads and hashes. The release packer generates
+the same canonical v1 registry into each archive as root `registry.json`.
+CF-02-E is therefore a temporary-output validation, not a committed-file
+freshness check. The registry comparison tool (`tools/registry/diff.py`,
+`make registry-diff`) still reports changes between two registries without
+modifying either input.
 
 | Contract | What this repository owns |
 |---|---|
-| [CF-02 Registry and pack digest](https://github.com/StellarCanary/Protocol-Canary/blob/main/docs/contracts/cf-02-registry-and-digest.md) | The registry generator, the registry JSON Schema, the validator rules and the CI freshness check. Python must agree byte for byte with the Rust implementation in the engine; the shared conformance vectors (CF-02-A) live in [`tests/vectors/cf-02/`](../tests/vectors/cf-02/). |
-| [CF-04 Verification evidence](https://github.com/StellarCanary/Protocol-Canary/blob/main/docs/contracts/cf-04-verification-evidence.md) | Evidence records for fixtures, the freshness report, and the Protocol 29 boundary text. No Protocol 29 fixture is added without live evidence recorded under that contract. |
-| [CF-06 Canonical fixture releases](https://github.com/StellarCanary/Protocol-Canary/blob/main/docs/contracts/cf-06-fixture-releases.md) | The deterministic archive builder, the release manifest, the release workflow and the immutability rules. The existing `protocol-28` tag keeps its meaning. |
+| [CF-02 Registry and pack digest](https://github.com/StellarCanary/Protocol-Canary/blob/main/docs/contracts/cf-02-registry-and-digest.md) | Deterministic registry generation, the unchanged registry-v1 schema, pack validation and temporary-output CI checks for Protocol 28, Protocol 29 and Protocol 30. Source-checkout registries are generated outside the packs; archives keep the generated root `registry.json`. Python must agree byte for byte with the Rust implementation; shared vectors live in [`tests/vectors/cf-02/`](../tests/vectors/cf-02/). |
+| [CF-04 Verification evidence](https://github.com/StellarCanary/Protocol-Canary/blob/main/docs/contracts/cf-04-verification-evidence.md) | Fixture-specific evidence records and freshness reporting. Protocol 29 additions require real Testnet and Futurenet evidence under the contract; Protocol 30 identity evidence remains Testnet-only and separate from offline XDR structural records. The scheduled read-only freshness job is described in [`docs/live-verification.md`](live-verification.md). |
+| [CF-06 Canonical fixture releases](https://github.com/StellarCanary/Protocol-Canary/blob/main/docs/contracts/cf-06-fixture-releases.md) | Deterministic archive builder, release manifest, release workflow and immutability rules. The existing `protocol-28` tag keeps its meaning. `compatibleEngines[].verified` is set only from a real pack-by-engine run record, documented in [`docs/run-records.md`](run-records.md). |
 | [CF-07 Project detection](https://github.com/StellarCanary/Protocol-Canary/blob/main/docs/contracts/cf-07-project-roots-and-detection.md) | Only the `required_capabilities` vocabulary: it must match the engine's `Capability` set, enforced by a cross-language test. |
 
 ## Portable paths and safe text
@@ -71,10 +74,11 @@ specifications; the authoritative lists live in `Protocol-Canary`. Three of
 them are closed vocabularies that contributors hit first:
 
 - **XDR `type` names (F-050).** `tools/validate/validate.py` accepts exactly
-  the five names `crates/canary-xdr/src/decoder.rs` decodes — `StellarValue`,
-  `ContractExecutable`, `ScVal`, `TransactionEnvelope`, `LedgerEntry` — as
+  the seven names `crates/canary-xdr/src/decoder.rs` decodes — `StellarValue`,
+  `ContractExecutable`, `ScVal`, `TransactionEnvelope`, `LedgerEntry`, `LedgerHeader`, `LedgerCloseMeta` — as
   read at Protocol-Canary commit
-  `9b3fefcacde3de03b3cb34bfea4d47124ebc4d82`.
+  `9b3fefcacde3de03b3cb34bfea4d47124ebc4d82` (`LedgerHeader` and
+  `LedgerCloseMeta` as read at `91bea52da2f40632116d6a271d4579ab433a5a2a`).
 - **Soroban `[[args]]` (F-051).** Each entry is one closed `{ kind, value }`
   table. The accepted `kind` values (`bool`, `u32`, `i32`, `u64`, `i64`,
   `i128`, `u128`, `i256`, `u256`, `void`, `duration`, `timepoint`, `symbol`,
@@ -83,13 +87,30 @@ them are closed vocabularies that contributors hit first:
   `vec`/`map` containers are limited to `MAX_ARG_DEPTH = 8`, the constant in
   `crates/canary-soroban/src/builder.rs`; `void` is the only kind that may
   omit `value`.
-- **RPC `[[assert]]` assertion kinds (F-080).** `tools/validate/validate.py`
+- **RPC `[[assert]]` assertion kinds (F-080, F-020).** `tools/validate/validate.py`
   and `schemas/fixture-v1.schema.json` accept `field-exists`, `field-absent`,
-  `field-equals`, `field-type` and `field-number-range`, mirroring
-  `crates/canary-rpc/src/runner.rs` (read at Protocol-Canary commit
-  `4418690`) and contract `ca-01-rpc-requests-and-assertions.md`.
+  `field-equals`, `field-type`, `field-number-range` and `field-one-of`,
+  mirroring `crates/canary-rpc/src/runner.rs` at Protocol-Canary commit
+  `cf4d7e7a5338b1513694711796236a04a0f312b2` and contract
+  `ca-01-rpc-requests-and-assertions.md`.
+  The contract's `field-range` wording maps to the engine's actual
+  `field-number-range` parser arm; the unsupported alias is intentionally not
+  accepted. `field-type` also accepts `integer`, which means a JSON number
+  with no fractional part.
   `field-number-range` accepts `field`, and at least one of `min` and `max`
   (integers or finite floats, with `min <= max`).
+- **RPC `method` and `[request]` validation (F-052, F-017).** `tools/validate/validate.py`
+  and `schemas/fixture-v1.schema.json` accept `get-network`, `get-latest-ledger`,
+  `get-health`, `get-version-info`, `get-fee-stats`, `get-ledger-entries`,
+  `get-transaction`, `get-ledgers`, `get-transactions` and `get-events`, mirroring
+  `crates/canary-rpc/src/request.rs` (read at Protocol-Canary commit
+  `cf4d7e7a5338b1513694711796236a04a0f312b2`) and contract CA-01-K:
+  - `get-network`, `get-latest-ledger`, `get-health`, `get-version-info` and
+    `get-fee-stats` take no parameters and reject a `[request]` table;
+  - `get-ledger-entries` requires `keys` (an array of non-empty base64 strings, at most 50 entries) and optionally accepts `xdrFormat = "base64"`;
+  - `get-transaction` requires `hash` (64 lowercase hex characters) and optionally accepts `xdrFormat = "base64"`;
+  - `get-ledgers` and `get-transactions` optionally accept `startLedger` (a 32-bit unsigned integer, `0 <= startLedger <= 4294967295`), `[pagination]` (with `cursor` as a non-empty string and/or `limit` as an integer `1 <= limit <= 50`), and `xdrFormat = "base64"`;
+  - `get-events` optionally accepts `startLedger`, `endLedger`, `pagination`, `xdrFormat`, and `[[filters]]` (at most 2 filter tables; each filter may specify `type` from `"contract"`, `"system"`, `"diagnostic"`, `contractIds` with up to 5 strings, and `topics` with up to 5 arrays of up to 5 strings).
 
 `tools/validate/schema_sync.py` keeps the validator and
 [`schemas/fixture-v1.schema.json`](../schemas/fixture-v1.schema.json) in

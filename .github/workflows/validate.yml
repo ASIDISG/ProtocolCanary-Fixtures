@@ -19,10 +19,14 @@ jobs:
     # structural validation against an unchanged tree.
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    # Bounded so a stuck step cannot hold a runner for the 360-minute default: the whole workflow has taken at most about two minutes; 10 leaves headroom.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           # Pinned to an exact patch version so every CI run validates against
           # the same interpreter. Minor-only pinning ("3.11") would float to
@@ -31,17 +35,132 @@ jobs:
           # deliberately when a new patch release is wanted.
           python-version: "3.11.16"
 
+      - name: Install Ruff
+        # ruff==0.17.2 is pinned in requirements-ruff.txt with the SHA-256
+        # hashes of its published artifacts; --require-hashes makes pip
+        # verify every download. Bump the pin together with the ruff.toml
+        # validation target.
+        run: |
+          python3 -m pip install --disable-pip-version-check --require-hashes \
+            -r requirements-ruff.txt
+
+      - name: Ruff lint check
+        # Lint only. `ruff format --check` is not enforced: it would reformat
+        # most of the repository, which belongs in a PR of its own.
+        run: ruff check .
+
+      - name: Check root files
+        # Guard against stray files committed to the repository root (issue #328).
+        run: python3 tools/validate/check_root_files.py
+
       - name: Structural fixture validation
         run: python3 tools/validate/validate.py
 
-      - name: Fixtures badge is current
-        # README.md's fixture-count badge is generated from the fixture tree
-        # by tools/badge/badge.py. Fail if a fixture was added or removed
-        # without regenerating it, so the count cannot silently drift.
-        run: python3 tools/badge/badge.py --check
+      - name: Verification records are valid
+        # The CF-04 records in protocol-28/evidence/records/ are checked
+        # against the record rules and against the fixture files that are
+        # there now (issue #366). A record whose fixtureSha256 no longer
+        # matches describes an earlier version of the fixture and has to be
+        # regenerated: `python3 tools/evidence/record_structural.py
+        # protocol-28`.
+        run: python3 tools/validate/validate.py --evidence protocol-28/evidence/records --evidence protocol-30/evidence/records
+
+      - name: Generated registries are deterministic and match their packs
+        # Both outputs stay under the runner's temporary directory. The
+        # generator validates the unchanged registry-v1 schema; the validator
+        # checks every fixture, payload, path and hash without changing the
+        # contributor checkout.
+        run: python3 tools/registry/check_all.py protocol-28 protocol-29 protocol-30
 
       - name: Repository tests
-        run: python3 -m unittest discover tests -v
+        run: python3 -u -m unittest discover tests -v
+
+  ml-dsa-vectors:
+    # Builds the Rust CAP-87 tool and checks the committed public corpus with
+    # the seed-free verifier (#693). It never runs the generator against the
+    # corpus, needs no secret and writes nothing to the checkout.
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    # Bounded so a stuck step cannot hold a runner for the 360-minute default: a cold Rust build takes a few minutes.
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: tools/ml-dsa-vectors
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.91.0
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal --component rustfmt,clippy
+          rustup override set 1.91.0
+
+      - name: Format check
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Verifier and generator tests
+        run: cargo test
+
+      - name: Verify the committed CAP-87 corpus
+        run: cargo run --bin verify -- ../../tests/vectors/cap-0087
+
+  validate-matrix:
+    # Cross-platform and multi-Python matrix (issue #330). Validates that
+    # the fixture pack, tooling, and test suite remain fully compatible across
+    # Windows, macOS, and newer Python versions (3.12, 3.13).
+    #
+    # While the primary `validate` job pins Python 3.11.16 on ubuntu-latest,
+    # CPython 3.11.10+ is in source-only security-fix status; actions/python-versions
+    # does not build Windows or macOS installer binaries for 3.11.16. "3.11"
+    # is used for windows-latest and macos-latest so setup-python resolves to
+    # the latest available prebuilt 3.11 binary on those platforms.
+    if: github.event_name != 'schedule'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            python-version: "3.11"
+          - os: macos-latest
+            python-version: "3.11"
+          - os: ubuntu-latest
+            python-version: "3.12"
+          - os: ubuntu-latest
+            python-version: "3.13"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Structural fixture validation
+        run: python3 tools/validate/validate.py
+
+      - name: Verification records are valid
+        # The CF-04 records in protocol-28/evidence/records/ are checked
+        # against the record rules and against the fixture files that are
+        # there now (issue #366). A record whose fixtureSha256 no longer
+        # matches describes an earlier version of the fixture and has to be
+        # regenerated: `python3 tools/evidence/record_structural.py
+        # protocol-28`.
+        run: python3 tools/validate/validate.py --evidence protocol-28/evidence/records --evidence protocol-30/evidence/records
+
+      - name: Generated registries are deterministic and match their packs
+        run: python3 tools/registry/check_all.py protocol-28 protocol-29 protocol-30
+
+      - name: Repository tests
+        run: python3 -u -m unittest discover tests -v
 
   coverage:
     # Branch coverage of tools/ on a single operating system (ubuntu-latest),
@@ -52,16 +171,25 @@ jobs:
     # and never imported by the tools or the test suite.
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    # Bounded so a stuck step cannot hold a runner for the 360-minute default: same tooling as validate.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           # Same interpreter pin as the validate job; see its comment.
           python-version: "3.11.16"
 
       - name: Install pinned coverage
-        run: python3 -m pip install --disable-pip-version-check coverage==7.16.2
+        # coverage==7.16.2 is pinned in requirements-coverage.txt with the
+        # SHA-256 hashes of its published artifacts; --require-hashes makes
+        # pip verify every download.
+        run: |
+          python3 -m pip install --disable-pip-version-check --require-hashes \
+            -r requirements-coverage.txt
 
       - name: Run tests under coverage
         # branch=True and source=tools come from .coveragerc, so this matches
@@ -84,8 +212,12 @@ jobs:
 
   markdown-links:
     runs-on: ubuntu-latest
+    # Bounded so a stuck step cannot hold a runner for the 360-minute default: lychee fetches external links; a stuck connection must not hold the runner.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Check markdown links
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
@@ -118,12 +250,46 @@ jobs:
     # routine PRs and pushes are not subject to third-party network flakes.
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
+    # Bounded so a stuck step cannot hold a runner for the 360-minute default: fetches every fixture source URL, one request at a time.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11.16"
 
       - name: Check fixture source reference links
         run: python3 tools/validate/check_source_links.py --summary-file "$GITHUB_STEP_SUMMARY"
+
+  changelog:
+    # A new, non-empty fragment under changelog.d/common/ or
+    # changelog.d/protocol-NN/ is required when a PR changes governed fixture,
+    # schema, or tool paths (rule [F-055]). The historical CHANGELOG.md does not
+    # satisfy the check. Exempt PRs can use the 'no-changelog' label. This check
+    # runs on pull requests only, never on pushes to main or scheduled runs.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    # Bounded so a stuck step cannot hold a runner for the 360-minute default: a git diff and a text check.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11.16"
+
+      - name: Validate changelog fragment
+        env:
+          GITHUB_EVENT_PATH: ${{ github.event_path }}
+        run: >-
+          python3 tools/validate/check_changelog.py
+          --base "origin/${{ github.base_ref }}"
+          --event-path "$GITHUB_EVENT_PATH"
+          --summary-file "$GITHUB_STEP_SUMMARY"
+

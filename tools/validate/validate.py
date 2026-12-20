@@ -44,7 +44,15 @@ text (and evidence JSON read through ``--evidence``) must not contain
 bidirectional, invisible or disallowed control characters, and every
 pack-relative path segment must be a name Windows can create. Both report
 and never rewrite; see CONTRIBUTING.md, "Portable paths and safe text".
+
+A verification record read through ``--evidence`` must also have a
+``checkedAt`` that is not in the future. A verification is made by a person
+or a scheduled job that actually ran the step, so it cannot have happened
+at a later instant; a record dated 2099 would otherwise look "verified"
+for 73 years. A record may be up to five minutes ahead of this run's clock,
+the tolerance for skew between the verifier's machine and this one.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -52,6 +60,7 @@ import base64
 import binascii
 import hashlib
 import importlib.util
+import ipaddress
 import json
 import math
 import re
@@ -60,9 +69,22 @@ import tomllib
 import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tools.common import pack_limits
+from tools.common.json_strict import JSONInputError, load_json
+
+# Extraction limits approved under D-06 (CF-02 section 7, CF-06 section 6).
+MAX_FILES = pack_limits.MAX_FILES
+MAX_TOTAL_BYTES = pack_limits.MAX_TOTAL_BYTES
+MAX_FILE_BYTES = pack_limits.MAX_FILE_BYTES
+MAX_DEPTH = pack_limits.MAX_DEPTH
 
 # Mirrors canary-fixtures' supported surfaces; must be kept in sync with
 # docs/fixture-contract.md in the upstream canary-fixtures repo. Changing
@@ -84,6 +106,8 @@ XDR_TYPES = {
     "ScVal",
     "TransactionEnvelope",
     "LedgerEntry",
+    "LedgerHeader",
+    "LedgerCloseMeta",
 }
 # Set of assertion kinds supported by canary-xdr for a given XDR value.
 # Must be kept in sync with canary-xdr's supported assertion kinds.
@@ -91,17 +115,60 @@ XDR_KINDS = {"decode-success", "decode-failure", "roundtrip", "encode-equals"}
 # Set of RPC methods supported by canary-rpc. Must be kept in sync with the
 # methods canary-rpc actually implements: a value added here only names a string;
 # the corresponding method must already exist upstream in canary-rpc.
-RPC_METHODS = {"get-network", "get-latest-ledger"}
+RPC_METHODS = {
+    "get-events",
+    "get-fee-stats",
+    "get-health",
+    "get-latest-ledger",
+    "get-ledger-entries",
+    "get-ledgers",
+    "get-network",
+    "get-transaction",
+    "get-transactions",
+    "get-version-info",
+}
+_RPC_METHOD_PARAMS: dict[str, dict[str, bool]] = {
+    "get-network": {},
+    "get-latest-ledger": {},
+    "get-health": {},
+    "get-version-info": {},
+    "get-fee-stats": {},
+    "get-ledger-entries": {"keys": True, "xdrFormat": False},
+    "get-transaction": {"hash": True, "xdrFormat": False},
+    "get-ledgers": {"startLedger": False, "pagination": False, "xdrFormat": False},
+    "get-transactions": {"startLedger": False, "pagination": False, "xdrFormat": False},
+    "get-events": {
+        "startLedger": False,
+        "endLedger": False,
+        "filters": False,
+        "pagination": False,
+        "xdrFormat": False,
+    },
+}
+_RPC_MAX_KEYS = 50
+_RPC_MAX_LIMIT = 50
+_RPC_MAX_FILTERS = 2
+_RPC_MAX_LEDGER = 4294967295
+_RPC_EVENT_FILTER_TYPES = {"contract", "system", "diagnostic"}
 RPC_ASSERT_KINDS = {
     "field-exists",
     "field-absent",
     "field-type",
     "field-equals",
     "field-number-range",
+    "field-one-of",
 }
 # JSON type names accepted for RPC field-type assertions. Keep this set in
 # sync with the `expected_type` enum in schemas/fixture-v1.schema.json.
-RPC_ASSERT_TYPES = {"string", "number", "bool", "object", "array", "null"}
+RPC_ASSERT_TYPES = {
+    "string",
+    "number",
+    "integer",
+    "bool",
+    "object",
+    "array",
+    "null",
+}
 SOROBAN_EXPECT_KINDS = {"simulation-success", "simulation-error"}
 # Keys canary-soroban accepts inside a soroban fixture's [expect] table. It
 # rejects anything else outright (see the `unknown_body_keys(expect, ...)` call
@@ -271,7 +338,7 @@ XDR_CONDITIONAL_REQUIRED_FIELDS = {"encode-equals": ("expected_base64",)}
 COMMON_OPTIONAL_FIELDS = ("required_capabilities", "input_file", "expected_file")
 SURFACE_FIELDS = {
     "xdr": ("type", "kind", "value_base64", "expected_base64"),
-    "rpc": ("method", "assert"),
+    "rpc": ("method", "assert", "request"),
     "soroban": (
         "source_account",
         "contract_id",
@@ -281,14 +348,29 @@ SURFACE_FIELDS = {
         "expect",
     ),
 }
-# Keys a single [[assert]] table may carry (the schema's assert.items).
-RPC_ASSERT_FIELDS = ("kind", "field", "value", "expected_type")
+# Keys a single [[assert]] table may carry (the schema's assert.items). The
+# validator narrows this set by assertion kind below, matching the fields
+# each canary-rpc parser arm consumes.
+RPC_ASSERT_FIELDS = (
+    "kind",
+    "field",
+    "value",
+    "expected_type",
+    "values",
+    "min",
+    "max",
+)
 
 
 @dataclass
 class Fixture:
     path: Path
     data: dict
+    # The pack root the fixture was loaded from (``None`` for a fixture
+    # constructed directly, e.g. in a unit test). Payload references are
+    # confined to it, so a fixture cannot point at a file outside the pack
+    # it belongs to (F-056, issue #583).
+    root: Path | None = None
 
 
 @dataclass
@@ -373,7 +455,7 @@ class Report:
     ) -> None:
         self.warning_entries.append(self._diagnostic(path, message, fixture_id, line))
 
-    def merge(self, other: "Report") -> None:
+    def merge(self, other: Report) -> None:
         """Absorb another report's diagnostics (used to combine per-root reports)."""
         self.error_entries.extend(other.error_entries)
         self.warning_entries.extend(other.warning_entries)
@@ -447,7 +529,7 @@ def find_unsafe_characters(text: str) -> list[UnsafeCharacter]:
     return findings
 
 
-def report_unsafe_characters(path: Path, text: str, report: "Report") -> None:
+def report_unsafe_characters(path: Path, text: str, report: Report) -> None:
     """Report every forbidden code point in ``text`` (F-048)."""
     for finding in find_unsafe_characters(text):
         character = chr(finding.codepoint)
@@ -465,6 +547,63 @@ def report_unsafe_characters(path: Path, text: str, report: "Report") -> None:
 
 def _is_pinned_ref(ref: str) -> bool:
     return bool(_COMMIT_REF_RE.fullmatch(ref) or _TAG_REF_RE.fullmatch(ref))
+
+
+_NON_PUBLIC_HOST_SUFFIXES = (
+    ".localhost",
+    ".local",
+    ".localdomain",
+    ".internal",
+    ".home.arpa",
+)
+_NON_PUBLIC_IPV4_NETWORKS = tuple(
+    ipaddress.ip_network(network)
+    for network in (
+        "0.0.0.0/8",
+        "10.0.0.0/8",
+        "100.64.0.0/10",
+        "127.0.0.0/8",
+        "169.254.0.0/16",
+        "172.16.0.0/12",
+        "192.0.0.0/24",
+        "192.0.2.0/24",
+        "192.168.0.0/16",
+        "198.18.0.0/15",
+        "198.51.100.0/24",
+        "203.0.113.0/24",
+        "224.0.0.0/4",
+        "240.0.0.0/4",
+    )
+)
+
+
+def non_public_host_problem(host: str) -> str | None:
+    """Describe a host rejected by the offline non-public host policy.
+
+    Hostname checks are deterministic and do not resolve DNS. Only the
+    explicitly listed IPv4 networks are denied; other canonical IPv4 literals
+    are permitted.
+    """
+    normalized = host.lower()
+    if normalized.endswith("."):
+        normalized = normalized[:-1]
+
+    if normalized == "localhost" or normalized.endswith(_NON_PUBLIC_HOST_SUFFIXES):
+        return "uses a local or internal hostname"
+
+    try:
+        address = ipaddress.IPv4Address(normalized)
+    except ipaddress.AddressValueError:
+        address = None
+    if address is not None:
+        if any(address in network for network in _NON_PUBLIC_IPV4_NETWORKS):
+            return "uses an IPv4 address in a non-public range"
+        return None
+
+    final_label = normalized.rsplit(".", 1)[-1]
+    if final_label.isdecimal() or final_label.startswith("0x"):
+        return "uses an ambiguous noncanonical numeric host"
+    return None
 
 
 def check_source_reference(value: str) -> str | None:
@@ -495,14 +634,41 @@ def check_source_reference(value: str) -> str | None:
         return None
 
     parts = urlsplit(value)
-    host = (parts.hostname or "").lower()
+    raw_host = parts.hostname or ""
     segments = [s for s in parts.path.split("/") if s]
-    if not host or "." not in host:
+    if not raw_host or "." not in raw_host:
         return f"has no valid host name in {value!r}"
     if parts.username is not None or parts.password is not None:
         return "must not embed credentials (user@host) in the URL"
+    if parts.netloc.startswith("["):
+        try:
+            ipaddress.IPv6Address(raw_host)
+        except ipaddress.AddressValueError:
+            pass
+        else:
+            return "must not use a bracketed IPv6 literal as the URL host"
+    host_problem = non_public_host_problem(raw_host)
+    if host_problem:
+        return f"uses a non-public host: {host_problem}"
 
-    if host in _GITHUB_HOSTS:
+    lower_host = raw_host.lower()
+    if any(ch not in "abcdefghijklmnopqrstuvwxyz0123456789.-" for ch in lower_host):
+        return (
+            "source_reference host must contain only ASCII letters, digits, '.' and '-' "
+            "without empty labels or percent-encoding (non-ASCII hosts must use punycode)"
+        )
+
+    stripped_host = lower_host[:-1] if lower_host.endswith(".") else lower_host
+    labels = stripped_host.split(".")
+    if not stripped_host or any(not label for label in labels):
+        return (
+            "source_reference host must contain only ASCII letters, digits, '.' and '-' "
+            "without empty labels or percent-encoding (non-ASCII hosts must use punycode)"
+        )
+
+    canonical_host = stripped_host
+
+    if canonical_host in _GITHUB_HOSTS:
         if len(segments) < 3:
             return (
                 "points at a GitHub repository root, which follows the default "
@@ -522,7 +688,7 @@ def check_source_reference(value: str) -> str | None:
                     "moves; pin the link to a full commit SHA or a release tag "
                     f"(for example .../{kind}/<40-hex commit>/...)"
                 )
-    elif host == _GITHUB_RAW_HOST:
+    elif canonical_host == _GITHUB_RAW_HOST:
         # /<owner>/<repo>/<ref>/<path...>, or /<owner>/<repo>/refs/(heads|tags)/<name>/...
         if len(segments) < 4:
             return "has no ref and file path; link to a file at a commit or tag"
@@ -544,7 +710,24 @@ def check_source_reference(value: str) -> str | None:
 
 
 def find_fixture_files(root: Path) -> list[Path]:
-    return sorted(p for p in root.rglob("*.toml") if p.is_file())
+    """Return every regular ``*.toml`` fixture file under ``root``.
+
+    The search is recursive, skips paths under a ``.git`` directory, and
+    returns absolute paths sorted for deterministic iteration. No file is
+    read, parsed or reported here: callers load each path with
+    :func:`load_fixture`, which records all problems on a :class:`Report`.
+    """
+    fixtures = []
+    for p in root.rglob("*.toml"):
+        if not p.is_file():
+            continue
+        try:
+            if ".git" in p.relative_to(root).parts:
+                continue
+        except ValueError:
+            continue
+        fixtures.append(p)
+    return sorted(fixtures)
 
 
 def _toml_error_line(exc: tomllib.TOMLDecodeError) -> int | None:
@@ -562,17 +745,41 @@ def _toml_error_line(exc: tomllib.TOMLDecodeError) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def _strip_one_leading_bom(text: str) -> str:
+    """Remove exactly one leading UTF-8 BOM from ``text``, if present.
+
+    Windows editors commonly save UTF-8 files with a byte order mark, and the
+    engine accepts such a file, so the validator must accept it too. Exactly
+    one is removed: a second BOM is left in the text, where the TOML parser
+    rejects it at line 1 instead of the file silently validating twice over.
+    """
+    if text.startswith(BYTE_ORDER_MARK):
+        return text[1:]
+    return text
+
+
 def _field_line(path: Path, key: str) -> int | None:
     """The 1-based line defining top-level ``key`` in ``path``, else ``None``.
 
     Only used for fields the validator has already found must exist (so the
     key is a top-level fixture field, not an arbitrary needle). ``None`` is
-    returned when the file cannot be read or the key is not defined exactly
-    once -- for example it also appears in a comment -- because pointing at the
-    wrong line would mislead more than omitting the line does.
+    returned when the file cannot be read, exceeds the pack file size limit,
+    or the key is not defined exactly once -- for example it also appears in a
+    comment -- because pointing at the wrong line would mislead more than
+    omitting the line does.
+
+    The file is read exactly the way ``load_fixture`` reads it (bytes, decoded
+    as UTF-8, one leading BOM removed, no newline translation) so the line
+    numbers reported here match the text the TOML parser saw.
     """
     try:
-        text = path.read_text(encoding="utf-8")
+        if path.stat().st_size > pack_limits.MAX_FILE_BYTES:
+            return None
+        with open(path, "rb") as f:
+            data = f.read(pack_limits.MAX_FILE_BYTES + 1)
+        if len(data) > pack_limits.MAX_FILE_BYTES:
+            return None
+        text = _strip_one_leading_bom(data.decode("utf-8", errors="replace"))
     except OSError:
         return None
     pattern = re.compile(rf"^[ \t]*{re.escape(key)}[ \t]*=")
@@ -652,13 +859,69 @@ def report_out_of_range_integers(path: Path, data: dict, report: Report) -> bool
     return reported
 
 
-def load_fixture(path: Path, report: Report) -> Fixture | None:
-    # Read raw bytes rather than through read_text so the UnicodeDecodeError
-    # below carries whole-file offsets (issue #341, row 1).
+def load_fixture(path: Path, report: Report, root: Path | None = None) -> Fixture | None:
+    """Read and parse one TOML fixture, recording problems on ``report``.
+
+    ``root``, when given, is the pack directory used to shorten the path in
+    diagnostics; otherwise the nearest ``protocol-*`` ancestor is used, falling
+    back to the file name. Returns a :class:`Fixture` on success and ``None``
+    when the file cannot be read or parsed. Errors are appended to ``report``,
+    never raised: an unreadable or oversized file, invalid UTF-8, forbidden
+    control or bidirectional characters, invalid TOML (with a line number when
+    the parser exposes one), and TOML integers outside the signed 64-bit range
+    the engine accepts all produce diagnostics and no fixture.
+    """
     try:
-        raw_bytes = path.read_bytes()
+        st = path.stat()
+        file_size = st.st_size
+    except OSError as exc:
+        try:
+            path.read_bytes()
+        except OSError as read_exc:
+            report.error(path, f"failed to read file: {read_exc}")
+            return None
+        report.error(path, f"failed to read file: {exc}")
+        return None
+
+    rel = None
+    if root is not None:
+        try:
+            rel = path.relative_to(root).as_posix()
+        except ValueError:
+            pass
+    if rel is None:
+        for parent in path.parents:
+            if parent.name.startswith("protocol-"):
+                try:
+                    rel = path.relative_to(parent).as_posix()
+                    break
+                except ValueError:
+                    pass
+    if rel is None:
+        rel = path.name
+
+    if file_size > pack_limits.MAX_FILE_BYTES:
+        report.error(
+            path,
+            f"{rel} is {file_size} bytes, over the {pack_limits.MAX_FILE_BYTES} byte limit for one pack file",
+        )
+        return None
+
+    # Read raw bytes with a bounded read rather than reading the entire file
+    # into memory, enforcing MAX_FILE_BYTES even if the file grew after stat().
+    try:
+        with open(path, "rb") as f:
+            raw_bytes = f.read(pack_limits.MAX_FILE_BYTES + 1)
     except OSError as exc:
         report.error(path, f"failed to read file: {exc}")
+        return None
+
+    if len(raw_bytes) > pack_limits.MAX_FILE_BYTES:
+        size = max(len(raw_bytes), path.stat().st_size)
+        report.error(
+            path,
+            f"{rel} is {size} bytes, over the {pack_limits.MAX_FILE_BYTES} byte limit for one pack file",
+        )
         return None
     try:
         raw = raw_bytes.decode("utf-8")
@@ -672,7 +935,7 @@ def load_fixture(path: Path, report: Report) -> Fixture | None:
         return None
     report_unsafe_characters(path, raw, report)
     try:
-        data = tomllib.loads(raw)
+        data = tomllib.loads(_strip_one_leading_bom(raw))
     except tomllib.TOMLDecodeError as exc:
         report.error(path, f"invalid TOML: {exc}", line=_toml_error_line(exc))
         return None
@@ -702,7 +965,7 @@ def load_fixture(path: Path, report: Report) -> Fixture | None:
         # nothing to gain by validating a document it never sees (issue #341,
         # row 4).
         return None
-    return Fixture(path=path, data=data)
+    return Fixture(path=path, data=data, root=root)
 
 
 def known_fixture_id(fx: Fixture) -> str | None:
@@ -737,6 +1000,17 @@ def _require(data: dict, key: str, expected_type: type, path: Path, report: Repo
 
 
 def validate_common_fields(fx: Fixture, report: Report) -> None:
+    """Validate the fields every fixture shares, recording errors on ``report``.
+
+    Checks required fields and their types, a non-empty lowercase ``id``, a
+    positive integer ``protocol``, a known ``surface``, a non-empty and
+    non-vague ``category``, a non-empty ``description``, a required
+    authoritative ``source_reference`` (including that any commit or release
+    link is pinned), known and unique ``required_capabilities``, and that any
+    ``input_file``/``expected_file`` resolves to an existing file. Returns
+    ``None``; every problem is appended to ``report`` with the fixture's path
+    and id, and a line number when the field's definition can be located.
+    """
     data, path = fx.data, fx.path
 
     ok_id = _require(data, "id", str, path, report)
@@ -847,14 +1121,56 @@ def validate_common_fields(fx: Fixture, report: Report) -> None:
                     line=_field_line(path, file_field),
                 )
                 continue
-            referenced = (path.parent / data[file_field]).resolve()
-            if not referenced.is_file():
+            referenced, problem = resolve_payload_reference(fx, file_field)
+            if problem is not None:
+                report.error(path, problem, line=_field_line(path, file_field))
+            elif referenced is not None and not referenced.is_file():
                 report.error(
                     path,
                     f"{file_field} {data[file_field]!r} does not resolve to an existing file "
                     f"(resolved: {referenced})",
                     line=_field_line(path, file_field),
                 )
+
+
+def resolve_payload_reference(fx: Fixture, file_field: str) -> tuple[Path | None, str | None]:
+    """Resolve an ``input_file``/``expected_file`` reference inside the pack root.
+
+    Returns ``(resolved_path, None)`` for a reference that stays inside the
+    selected fixture-pack root, and ``(None, problem)`` for one that does not.
+    A non-string or empty value returns ``(None, None)``: the type check in
+    ``validate_common_fields`` reports that case, and it is not a path.
+
+    A reference must be relative to the fixture file and, once resolved (so
+    symlinks are followed), must remain under the pack root. Absolute paths
+    and ``..`` traversal that escapes the pack are therefore rejected, and so
+    is a symlink whose target lies outside the pack, which is what issue #583
+    requires. No URL decoding is applied: the value is a filesystem path, not
+    a URL. When the fixture was constructed without a pack root (only direct
+    unit-test callers do that) the fixture's own directory is the boundary,
+    which is the narrowest sensible interpretation of "inside the pack".
+    """
+    value = fx.data.get(file_field)
+    if not isinstance(value, str) or not value:
+        return None, None
+    if Path(value).is_absolute():
+        return None, (
+            f"field {file_field!r} must be a path relative to the fixture file; "
+            f"absolute paths are not allowed (got {value!r})"
+        )
+    root = (fx.root if fx.root is not None else fx.path.parent).resolve()
+    try:
+        referenced = (fx.path.parent / value).resolve()
+    except (OSError, ValueError) as error:
+        return None, f"{file_field} {value!r} could not be resolved: {error}"
+    try:
+        referenced.relative_to(root)
+    except ValueError:
+        return None, (
+            f"field {file_field!r} {value!r} resolves outside the fixture-pack "
+            f"root {root} (resolved: {referenced})"
+        )
+    return referenced, None
 
 
 def validate_top_level_keys(fx: Fixture, report: Report) -> None:
@@ -904,6 +1220,14 @@ def _validate_base64(value: str, field_name: str, path: Path, report: Report) ->
 
 
 def validate_xdr_body(fx: Fixture, report: Report) -> None:
+    """Validate an ``xdr`` fixture body and append problems to ``report``.
+
+    Requires ``type`` to name an XDR type ``canary-xdr`` supports and ``kind``
+    to be one of ``XDR_KINDS``. ``value_base64`` is required, non-empty and
+    canonical base64; ``expected_base64`` is required and validated only for
+    ``encode-equals`` and is rejected for every other kind, matching the
+    engine's loader. Returns ``None``.
+    """
     data, path = fx.data, fx.path
 
     ok_type = _require(data, "type", str, path, report)
@@ -916,10 +1240,14 @@ def validate_xdr_body(fx: Fixture, report: Report) -> None:
         )
 
     ok_kind = _require(data, "kind", str, path, report)
-    if ok_kind and data["kind"] not in XDR_KINDS:
+    kind = data.get("kind") if ok_kind else None
+    # A kind the engine does not support is reported once, by the check
+    # below; no rule that depends on the kind can be applied to it.
+    supported_kind = ok_kind and kind in XDR_KINDS
+    if ok_kind and not supported_kind:
         report.error(
             path,
-            f"field 'kind' must be one of {sorted(XDR_KINDS)}, got {data['kind']!r}",
+            f"field 'kind' must be one of {sorted(XDR_KINDS)}, got {kind!r}",
             line=_field_line(path, "kind"),
         )
 
@@ -932,7 +1260,10 @@ def validate_xdr_body(fx: Fixture, report: Report) -> None:
             )
         _validate_base64(data["value_base64"], "value_base64", path, report)
 
-    if (ok_kind and data["kind"] == "encode-equals") or "expected_base64" in data:
+    if supported_kind and kind == "encode-equals":
+        # For this kind the expected encoding is the point of the fixture,
+        # so the field is required and must be a non-empty, valid base64
+        # string.
         if _require(data, "expected_base64", str, path, report):
             if not data["expected_base64"]:
                 report.error(
@@ -941,9 +1272,316 @@ def validate_xdr_body(fx: Fixture, report: Report) -> None:
                     line=_field_line(path, "expected_base64"),
                 )
             _validate_base64(data["expected_base64"], "expected_base64", path, report)
+    elif supported_kind and "expected_base64" in data:
+        # canary-xdr's loader accepts "kind", "type" and "value_base64" for
+        # every other kind and rejects the whole fixture when it finds
+        # another key, so a fixture with expected_base64 and, say,
+        # kind = "roundtrip" passes this validator but is refused by the
+        # engine. The rule is enforced here so the two agree (F-116,
+        # issue #398).
+        report.error(
+            path,
+            f"field 'expected_base64' is only allowed for kind 'encode-equals', "
+            f"not {kind!r}",
+            line=_field_line(path, "expected_base64"),
+        )
+
+
+def _is_canonical_base64_string(text: str) -> bool:
+    if not isinstance(text, str) or not text or len(text) % 4 != 0:
+        return False
+    body = text.rstrip("=")
+    pad = len(text) - len(body)
+    if pad > 2:
+        return False
+    return all(c.isalnum() or c in "+/" for c in body)
+
+
+def validate_rpc_request(method: str, data: dict, path: Path, report: Report) -> None:
+    """Validate [request] table per CA-01-K, mirroring canary-rpc's request.rs."""
+    if method not in _RPC_METHOD_PARAMS:
+        return
+    params = _RPC_METHOD_PARAMS[method]
+    request = data.get("request")
+
+    if request is None:
+        required = [name for name, req in params.items() if req]
+        if required:
+            report.error(
+                path,
+                f"method {method!r} requires a [request] table with {required[0]!r}",
+                line=_field_line(path, "method"),
+            )
+        return
+
+    if not params:
+        report.error(
+            path,
+            f"method {method!r} takes no parameters, so it cannot have a [request] table",
+            line=_field_line(path, "request"),
+        )
+        return
+
+    if not isinstance(request, dict):
+        report.error(
+            path,
+            "[request] must be a table",
+            line=_field_line(path, "request"),
+        )
+        return
+
+    unknown = sorted(set(request) - set(params))
+    if unknown:
+        report.error(
+            path,
+            f"unknown [request] key(s) {unknown} for method {method!r}; its parameters are {sorted(params)}",
+            line=_field_line(path, "request"),
+        )
+
+    for name, req in params.items():
+        if req and name not in request:
+            report.error(
+                path,
+                f"[request] is missing required key {name!r}",
+                line=_field_line(path, "request"),
+            )
+
+    if "keys" in request:
+        keys = request["keys"]
+        if not isinstance(keys, list):
+            report.error(
+                path,
+                "[request] keys: must be an array of strings",
+                line=_field_line(path, "request"),
+            )
+        elif len(keys) == 0:
+            report.error(
+                path,
+                "[request] keys: must not be empty",
+                line=_field_line(path, "request"),
+            )
+        elif len(keys) > _RPC_MAX_KEYS:
+            report.error(
+                path,
+                f"[request] keys: has {len(keys)} entries; the engine allows at most {_RPC_MAX_KEYS}",
+                line=_field_line(path, "request"),
+            )
+        else:
+            for idx, key in enumerate(keys):
+                if not isinstance(key, str):
+                    report.error(
+                        path,
+                        f"[request] keys: entry {idx} must be a string",
+                        line=_field_line(path, "request"),
+                    )
+                elif not _is_canonical_base64_string(key):
+                    report.error(
+                        path,
+                        f"[request] keys: entry {idx} is not a base64 string",
+                        line=_field_line(path, "request"),
+                    )
+
+    if "hash" in request:
+        val = request["hash"]
+        if not isinstance(val, str):
+            report.error(
+                path,
+                "[request] hash: must be a string",
+                line=_field_line(path, "request"),
+            )
+        elif len(val) != 64 or not all(c in "0123456789abcdef" for c in val):
+            report.error(
+                path,
+                "[request] hash: must be 64 lowercase hex characters",
+                line=_field_line(path, "request"),
+            )
+
+    # Ledger values that passed both the type and range checks above; the
+    # ordering rule below only applies to values that are otherwise valid.
+    ledger_values: dict[str, int] = {}
+    for ledger_key in ("startLedger", "endLedger"):
+        if ledger_key in request:
+            val = request[ledger_key]
+            if isinstance(val, bool) or not isinstance(val, int):
+                report.error(
+                    path,
+                    f"[request] {ledger_key}: must be an integer",
+                    line=_field_line(path, "request"),
+                )
+            elif not (0 <= val <= _RPC_MAX_LEDGER):
+                report.error(
+                    path,
+                    f"[request] {ledger_key}: {val} is not a ledger sequence (0..={_RPC_MAX_LEDGER})",
+                    line=_field_line(path, "request"),
+                )
+            else:
+                ledger_values[ledger_key] = val
+
+    # getEvents takes an inclusive [startLedger, endLedger] window per the
+    # Stellar RPC specification, so an inverted range is not a valid request
+    # (issue #582). endLedger == startLedger is the valid single-ledger case.
+    if "startLedger" in ledger_values and "endLedger" in ledger_values:
+        start = ledger_values["startLedger"]
+        end = ledger_values["endLedger"]
+        if end < start:
+            report.error(
+                path,
+                f"[request] endLedger {end} is before startLedger {start}; "
+                "the ledger range must satisfy endLedger >= startLedger",
+                line=_field_line(path, "request"),
+            )
+
+    if "pagination" in request:
+        pag = request["pagination"]
+        if not isinstance(pag, dict):
+            report.error(
+                path,
+                "[request] pagination: must be a table",
+                line=_field_line(path, "request"),
+            )
+        else:
+            unknown_pag = sorted(set(pag) - {"cursor", "limit"})
+            for k in unknown_pag:
+                report.error(
+                    path,
+                    f"[request] pagination: unknown key {k!r}; expected 'cursor' or 'limit'",
+                    line=_field_line(path, "request"),
+                )
+            if "cursor" in pag:
+                cur = pag["cursor"]
+                if not isinstance(cur, str) or len(cur) == 0:
+                    report.error(
+                        path,
+                        "[request] pagination: cursor must be a non-empty string",
+                        line=_field_line(path, "request"),
+                    )
+            if "limit" in pag:
+                lim = pag["limit"]
+                if isinstance(lim, bool) or not isinstance(lim, int):
+                    report.error(
+                        path,
+                        "[request] pagination: limit must be an integer",
+                        line=_field_line(path, "request"),
+                    )
+                elif not (1 <= lim <= _RPC_MAX_LIMIT):
+                    report.error(
+                        path,
+                        f"[request] pagination: limit {lim} is outside 1..={_RPC_MAX_LIMIT}",
+                        line=_field_line(path, "request"),
+                    )
+
+    if "filters" in request:
+        filters = request["filters"]
+        if not isinstance(filters, list):
+            report.error(
+                path,
+                "[request] filters: must be an array of tables",
+                line=_field_line(path, "request"),
+            )
+        elif len(filters) > _RPC_MAX_FILTERS:
+            report.error(
+                path,
+                f"[request] filters: has {len(filters)} filters; the engine allows at most {_RPC_MAX_FILTERS}",
+                line=_field_line(path, "request"),
+            )
+        else:
+            for idx, flt in enumerate(filters):
+                if not isinstance(flt, dict):
+                    report.error(
+                        path,
+                        f"[request] filters: filter {idx} must be a table",
+                        line=_field_line(path, "request"),
+                    )
+                    continue
+                unknown_flt = sorted(set(flt) - {"type", "contractIds", "topics"})
+                for k in unknown_flt:
+                    report.error(
+                        path,
+                        f"[request] filters: filter {idx}: unknown key {k!r}",
+                        line=_field_line(path, "request"),
+                    )
+                if "type" in flt:
+                    t = flt["type"]
+                    if t not in _RPC_EVENT_FILTER_TYPES:
+                        report.error(
+                            path,
+                            f"[request] filters: filter {idx}: type must be 'contract', 'system' or 'diagnostic'",
+                            line=_field_line(path, "request"),
+                        )
+                if "contractIds" in flt:
+                    cids = flt["contractIds"]
+                    if not isinstance(cids, list):
+                        report.error(
+                            path,
+                            f"[request] filters: filter {idx}: contractIds must be an array of strings",
+                            line=_field_line(path, "request"),
+                        )
+                    elif len(cids) > 5:
+                        report.error(
+                            path,
+                            f"[request] filters: filter {idx}: contractIds has more than 5 entries",
+                            line=_field_line(path, "request"),
+                        )
+                    elif not all(isinstance(c, str) for c in cids):
+                        report.error(
+                            path,
+                            f"[request] filters: filter {idx}: contractIds must contain only strings",
+                            line=_field_line(path, "request"),
+                        )
+                if "topics" in flt:
+                    topics = flt["topics"]
+                    if not isinstance(topics, list):
+                        report.error(
+                            path,
+                            f"[request] filters: filter {idx}: topics must be an array of arrays",
+                            line=_field_line(path, "request"),
+                        )
+                    elif len(topics) > 5:
+                        report.error(
+                            path,
+                            f"[request] filters: filter {idx}: topics has more than 5 entries",
+                            line=_field_line(path, "request"),
+                        )
+                    else:
+                        for row in topics:
+                            if not isinstance(row, list):
+                                report.error(
+                                    path,
+                                    f"[request] filters: filter {idx}: a topics entry must be an array of strings",
+                                    line=_field_line(path, "request"),
+                                )
+                            elif len(row) > 5:
+                                report.error(
+                                    path,
+                                    f"[request] filters: filter {idx}: a topics entry has more than 5 entries",
+                                    line=_field_line(path, "request"),
+                                )
+                            elif not all(isinstance(elem, str) for elem in row):
+                                report.error(
+                                    path,
+                                    f"[request] filters: filter {idx}: a topics entry must contain only strings",
+                                    line=_field_line(path, "request"),
+                                )
+
+    if "xdrFormat" in request:
+        xf = request["xdrFormat"]
+        if xf != "base64":
+            report.error(
+                path,
+                "[request] xdrFormat: only 'base64' is supported",
+                line=_field_line(path, "request"),
+            )
 
 
 def validate_rpc_body(fx: Fixture, report: Report) -> None:
+    """Validate an ``rpc`` fixture body and append problems to ``report``.
+
+    Requires ``method`` to be one of ``RPC_METHODS`` and validates the optional
+    ``[request]`` table for that method. Requires a non-empty ``[[assert]]``
+    array; each assertion must carry a known ``kind``, only the keys that kind
+    accepts, a non-empty string ``field``, and the kind's required value, type,
+    range or one-of list. Returns ``None``.
+    """
     data, path = fx.data, fx.path
 
     ok_method = _require(data, "method", str, path, report)
@@ -953,6 +1591,8 @@ def validate_rpc_body(fx: Fixture, report: Report) -> None:
             f"field 'method' must be one of {sorted(RPC_METHODS)}, got {data['method']!r}",
             line=_field_line(path, "method"),
         )
+    elif ok_method:
+        validate_rpc_request(data["method"], data, path, report)
 
     if "assert" not in data:
         report.error(path, "rpc fixture must define at least one [[assert]] table")
@@ -972,10 +1612,19 @@ def validate_rpc_body(fx: Fixture, report: Report) -> None:
                 path,
                 f"assert[{i}].kind must be one of {sorted(RPC_ASSERT_KINDS)}, got {actual}",
             )
-        if kind == "field-number-range":
-            allowed_keys = {"kind", "field", "min", "max"}
-        else:
-            allowed_keys = set(RPC_ASSERT_FIELDS)
+        allowed_keys_by_kind = {
+            "field-exists": {"kind", "field"},
+            "field-absent": {"kind", "field"},
+            "field-type": {"kind", "field", "expected_type"},
+            "field-equals": {"kind", "field", "value"},
+            "field-number-range": {"kind", "field", "min", "max"},
+            "field-one-of": {"kind", "field", "values"},
+        }
+        allowed_keys = (
+            allowed_keys_by_kind.get(kind, set(RPC_ASSERT_FIELDS))
+            if isinstance(kind, str)
+            else set(RPC_ASSERT_FIELDS)
+        )
         unknown_assert_keys = sorted(set(a) - allowed_keys)
         if unknown_assert_keys:
             report.error(
@@ -1006,6 +1655,18 @@ def validate_rpc_body(fx: Fixture, report: Report) -> None:
                     path,
                     f"assert[{i}].expected_type must be one of {sorted(RPC_ASSERT_TYPES)}, "
                     f"got {actual}",
+                )
+        if kind == "field-one-of":
+            values = a.get("values")
+            if not isinstance(values, list):
+                report.error(
+                    path,
+                    f"assert[{i}] with kind=field-one-of requires 'values' to be an array",
+                )
+            elif not values:
+                report.error(
+                    path,
+                    f"assert[{i}] with kind=field-one-of requires at least one value",
                 )
         if kind == "field-number-range":
             has_min = "min" in a
@@ -1444,6 +2105,14 @@ def decode_strkey(
 
 
 def validate_soroban_body(fx: Fixture, report: Report) -> None:
+    """Validate a ``soroban`` fixture body and append problems to ``report``.
+
+    Checks the required ``source_account`` (a G... strkey), ``contract_id`` (a
+    C... strkey), non-empty ``function`` of at most 32 UTF-8 bytes and an
+    integer ``sequence_number``; validates every optional ``[[args]]`` entry;
+    and requires an ``[expect]`` table with a known ``kind`` and, when present,
+    a non-empty string ``message_contains``. Returns ``None``.
+    """
     data, path = fx.data, fx.path
 
     if _require(data, "source_account", str, path, report):
@@ -1563,6 +2232,13 @@ def validate_soroban_body(fx: Fixture, report: Report) -> None:
 
 
 def validate_body(fx: Fixture, report: Report) -> None:
+    """Dispatch body validation on the fixture's ``surface``.
+
+    ``xdr``, ``rpc`` and ``soroban`` are handled by their dedicated validators;
+    an invalid or missing surface was already reported by
+    :func:`validate_common_fields`, so it adds no further diagnostic here.
+    Returns ``None`` and appends every problem to ``report``.
+    """
     surface = fx.data.get("surface")
     if surface == "xdr":
         validate_xdr_body(fx, report)
@@ -1578,6 +2254,16 @@ def validate_unique_ids(
     report: Report,
     seen: dict[str, Path] | None = None,
 ) -> dict[str, Path]:
+    """Report fixture ids already defined elsewhere and return the id map.
+
+    ``seen`` maps each accepted id to the path that first defined it; pass the
+    returned map back on a later call to enforce uniqueness across several
+    roots. A duplicate is reported on the later fixture's path with its ``id``
+    line when known and names the first defining path; the first definition is
+    left in the map. Non-string ids are skipped because
+    :func:`validate_common_fields` already reports their type. Returns the
+    updated id-to-path map.
+    """
     if seen is None:
         seen = {}
     for fx in fixtures:
@@ -1605,23 +2291,131 @@ def check_portable_paths(root: Path, report: Report) -> None:
     """
     for path in sorted(root.rglob("*")):
         try:
-            relative = path.relative_to(root).as_posix()
+            relative_path = path.relative_to(root)
         except ValueError:  # pragma: no cover - rglob only yields descendants
             continue
+        if ".git" in relative_path.parts:
+            continue
+        relative = relative_path.as_posix()
         try:
             portable_names.check_path(relative)
         except portable_names.PortableNameError as error:
             report.error(path, f"non-portable file name: {error}")
 
 
+def check_symlinks(root: Path, report: Report) -> None:
+    """Reject symlinks (and Windows junctions on Python 3.12+) in a pack.
+
+    A pack must be self-contained regular files: a symlink can point outside
+    the pack, change meaning between checkout and archive extraction, or
+    duplicate content under a second name. Paths inside ``.git/`` are
+    repository metadata, not pack content, and are skipped.
+    """
+    for path in sorted(root.rglob("*")):
+        try:
+            relative_path = path.relative_to(root)
+        except ValueError:  # pragma: no cover - rglob only yields descendants
+            continue
+        if ".git" in relative_path.parts:
+            continue
+        is_junction = getattr(path, "is_junction", None)
+        if path.is_symlink() or (is_junction is not None and is_junction()):
+            report.error(
+                path,
+                "symlinks and junctions are not allowed inside a fixture pack: "
+                f"{relative_path.as_posix()}",
+            )
+
+
 def validate_directory(root: Path, seen_ids: dict[str, Path] | None = None) -> Report:
+    """Validate one pack directory and return the aggregated ``Report``.
+
+    Walks the pack for ``*.toml`` fixtures, checks portable file names and the
+    pack's file-count, depth and total-size limits, loads every fixture,
+    accounts for referenced payload files, and runs the common-field, body and
+    top-level-key validators. Uniqueness is checked last, passing ``seen_ids``
+    through to :func:`validate_unique_ids` so ids are unique across roots.
+    Never raises for fixture problems and never mutates the files: every error
+    and warning is a :class:`Diagnostic` on the returned report.
+    """
     report = Report()
     fixtures: list[Fixture] = []
+    check_symlinks(root, report)
     check_portable_paths(root, report)
+
+    # Collect pack members per CF-02 section 2 and enforce limits.
+    pack_members: set[Path] = set()
+    limit_plus_one = pack_limits.MAX_FILES + 1
+
+    toml_files: list[Path] = []
     for path in find_fixture_files(root):
-        fx = load_fixture(path, report)
+        toml_files.append(path)
+        pack_members.add(path)
+        if len(toml_files) >= limit_plus_one:
+            break
+
+    for path in toml_files:
+        try:
+            rel = path.relative_to(root).as_posix()
+        except ValueError:
+            rel = path.name
+        if len(rel.split("/")) > pack_limits.MAX_DEPTH:
+            report.error(path, f"{rel} is deeper than {pack_limits.MAX_DEPTH} path segments")
+
+        fx = load_fixture(path, report, root=root)
         if fx is not None:
             fixtures.append(fx)
+
+    # Check payload files referenced by input_file or expected_file. Only a
+    # reference confined to the pack root is a pack member; an escaping or
+    # absolute reference is reported by validate_common_fields and never
+    # treated as part of this pack (issue #583).
+    for fx in fixtures:
+        for file_field in ("input_file", "expected_file"):
+            if file_field in fx.data:
+                referenced, problem = resolve_payload_reference(fx, file_field)
+                if problem is not None or referenced is None:
+                    continue
+                if referenced.is_file():
+                    pack_members.add(referenced)
+                    try:
+                        rel_payload = referenced.relative_to(root.resolve()).as_posix()
+                    except ValueError:
+                        rel_payload = referenced.name
+                    if len(rel_payload.split("/")) > pack_limits.MAX_DEPTH:
+                        report.error(
+                            referenced,
+                            f"{rel_payload} is deeper than {pack_limits.MAX_DEPTH} path segments",
+                        )
+                    try:
+                        st = referenced.stat()
+                        if st.st_size > pack_limits.MAX_FILE_BYTES:
+                            report.error(
+                                referenced,
+                                f"{rel_payload} is {st.st_size} bytes, over the {pack_limits.MAX_FILE_BYTES} byte limit for one pack file",
+                            )
+                    except OSError as exc:
+                        report.error(referenced, f"failed to read file: {exc}")
+
+    # Enforce count and total size limits per root
+    if len(pack_members) > pack_limits.MAX_FILES:
+        report.error(
+            root,
+            f"{root} has {len(pack_members)} pack files, over the {pack_limits.MAX_FILES} file limit",
+        )
+
+    total_bytes = 0
+    for p in pack_members:
+        try:
+            total_bytes += p.stat().st_size
+        except OSError:
+            pass
+
+    if total_bytes > pack_limits.MAX_TOTAL_BYTES:
+        report.error(
+            root,
+            f"{root} is {total_bytes} bytes, over the {pack_limits.MAX_TOTAL_BYTES} byte limit for one pack",
+        )
 
     for fx in fixtures:
         report.register_fixture_id(fx.path, known_fixture_id(fx))
@@ -1656,8 +2450,29 @@ EVIDENCE_REQUIRED_FIELDS = (
     "outcome",
 )
 EVIDENCE_OPTIONAL_FIELDS = ("network", "endpointHost", "evidenceRef")
+KNOWN_NETWORK_PASSPHRASES = {
+    "Test SDF Network ; September 2015": "Test SDF Network ; September 2015",
+    "Test SDF Future Network ; October 2022": "Test SDF Future Network ; October 2022",
+}
 _EVIDENCE_SHA256_RE = re.compile(r"[0-9a-f]{64}")
 _EVIDENCE_HOST_RE = re.compile(r"[^/:?#@\s\\]+")
+
+# tools/evidence/capture_live.py --local-endpoint writes dry-run records from a
+# loopback mock server and labels their network "local-mock". Those records are
+# scratch output for exercising the tool without a network, so under that label
+# (and only for these two loopback names) a loopback endpointHost is accepted.
+# Every other non-public host stays an error, with or without the label.
+_LOCAL_MOCK_NETWORK = "local-mock"
+_LOCAL_MOCK_HOSTS = ("127.0.0.1", "localhost")
+
+
+def _is_local_mock_dry_run(record: dict, host: str) -> bool:
+    network = record.get("network")
+    return (
+        isinstance(network, dict)
+        and network.get("name") == _LOCAL_MOCK_NETWORK
+        and host.lower() in _LOCAL_MOCK_HOSTS
+    )
 _EVIDENCE_INSTANT_RE = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z"
 )
@@ -1682,6 +2497,63 @@ def _check_instant(value: object) -> str | None:
     return None
 
 
+# How far ahead of the validator's clock a ``checkedAt`` may be and still be
+# accepted. The verifier that wrote the record and the validator that reads
+# it are two machines, so their clocks can disagree by a little; five
+# minutes is generous enough for that and short enough that a mistyped year
+# or a deliberately forward-dated record is still rejected.
+CLOCK_SKEW_TOLERANCE_MINUTES = 5
+CLOCK_SKEW_TOLERANCE = timedelta(minutes=CLOCK_SKEW_TOLERANCE_MINUTES)
+
+
+def _parse_instant(value: str) -> datetime:
+    """An RFC 3339 UTC instant as a timezone-aware datetime.
+
+    The value must already have passed :func:`_check_instant`. Fractional
+    seconds beyond microsecond resolution are truncated downwards, so a
+    comparison against ``now`` errs on the side of accepting.
+    """
+    text = value[:-1] if value.endswith("Z") else value
+    head, _, fraction = text.partition(".")
+    if fraction:
+        micros = int(fraction[:6].ljust(6, "0"))
+        parsed = datetime.strptime(head, "%Y-%m-%dT%H:%M:%S").replace(
+            microsecond=micros
+        )
+    else:
+        parsed = datetime.strptime(head, "%Y-%m-%dT%H:%M:%S")
+    return parsed.replace(tzinfo=UTC)
+
+
+def _format_instant(value: datetime) -> str:
+    """A datetime as an RFC 3339 UTC instant, the form ``checkedAt`` uses."""
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _check_not_future(value: str, now: datetime) -> str | None:
+    """Problem with a ``checkedAt`` later than ``now``, or None.
+
+    ``value`` must already have passed :func:`_check_instant`; this check
+    only compares instants. A record may be up to
+    ``CLOCK_SKEW_TOLERANCE`` ahead of ``now`` so that a verifier whose
+    clock runs a little fast does not produce a rejected record.
+
+    ``now`` must be timezone-aware: a naive datetime is refused rather than
+    assumed to be in some time zone.
+    """
+    if not isinstance(now, datetime):
+        raise ValueError("now must be a timezone-aware datetime")
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must be a timezone-aware datetime")
+    if _parse_instant(value) > now.astimezone(UTC) + CLOCK_SKEW_TOLERANCE:
+        return (
+            f"checkedAt {value!r} is later than the current time "
+            f"{_format_instant(now)} (allowed clock skew "
+            f"{CLOCK_SKEW_TOLERANCE_MINUTES} minutes)"
+        )
+    return None
+
+
 def _check_evidence_ref(value: str) -> str | None:
     if value.startswith("/") or "\\" in value or "\0" in value:
         return "evidenceRef must be a relative path inside the repository"
@@ -1690,7 +2562,7 @@ def _check_evidence_ref(value: str) -> str | None:
     return None
 
 
-def validate_evidence(record: object) -> list[str]:
+def validate_evidence(record: object, now: datetime | None = None) -> list[str]:
     """Return every problem found in one verification record (CF-04 section 3).
 
     An empty list means the record is structurally valid. This checks the
@@ -1698,9 +2570,20 @@ def validate_evidence(record: object) -> list[str]:
     fixture it names exists with the hash that was verified. Nothing here
     decides whether a record is *fresh* (CF-04 section 4); freshness is derived
     elsewhere and never stored.
+
+    ``now`` is the instant the record's ``checkedAt`` is judged against and
+    must be a timezone-aware datetime. A verification is made by a person or
+    a scheduled job that actually ran the step, so it cannot have happened in
+    the future; a ``checkedAt`` beyond the allowed clock skew is rejected.
+    When ``now`` is ``None`` the current time is read here. A caller that
+    judges several records passes the same ``now`` to all of them, so one run
+    cannot compare two records against two clocks.
     """
     if not isinstance(record, dict):
         return ["a verification record must be a JSON object"]
+
+    if now is None:
+        now = datetime.now(UTC)
 
     problems: list[str] = []
     allowed = set(EVIDENCE_REQUIRED_FIELDS) | set(EVIDENCE_OPTIONAL_FIELDS)
@@ -1734,6 +2617,13 @@ def validate_evidence(record: object) -> list[str]:
         instant_problem = _check_instant(record["checkedAt"])
         if instant_problem:
             problems.append(instant_problem)
+        else:
+            # Only an instant the format check accepted is compared with the
+            # clock, so a malformed value is reported once, with the format
+            # message alone.
+            future_problem = _check_not_future(record["checkedAt"], now)
+            if future_problem:
+                problems.append(future_problem)
 
     if "outcome" in record and record["outcome"] not in EVIDENCE_OUTCOMES:
         problems.append(f"outcome must be one of {list(EVIDENCE_OUTCOMES)}")
@@ -1758,6 +2648,8 @@ def validate_evidence(record: object) -> list[str]:
                 problems.append("network.name must be a non-empty string")
             if not _non_empty_str(network.get("passphrase")):
                 problems.append("network.passphrase must be a non-empty string")
+            elif network.get("name") in KNOWN_NETWORK_PASSPHRASES and network["passphrase"] != KNOWN_NETWORK_PASSPHRASES[network["name"]]:
+                problems.append("network.passphrase does not match network.name")
             observed = network.get("observedProtocol")
             if not _is_int(observed) or observed < 0:
                 problems.append("network.observedProtocol must be a non-negative integer")
@@ -1765,11 +2657,16 @@ def validate_evidence(record: object) -> list[str]:
                 problems.append(f"unknown field {name!r} in network")
 
     host = record.get("endpointHost")
-    if host is not None and not (isinstance(host, str) and _EVIDENCE_HOST_RE.fullmatch(host)):
-        problems.append(
-            "endpointHost must be a host name only: no scheme, port, path, query, "
-            "credentials or whitespace"
-        )
+    if host is not None:
+        if not (isinstance(host, str) and _EVIDENCE_HOST_RE.fullmatch(host)):
+            problems.append(
+                "endpointHost must be a host name only: no scheme, port, path, query, "
+                "credentials or whitespace"
+            )
+        else:
+            host_problem = non_public_host_problem(host)
+            if host_problem and not _is_local_mock_dry_run(record, host):
+                problems.append(f"endpointHost uses a non-public host: {host_problem}")
 
     reference = record.get("evidenceRef")
     if reference is not None:
@@ -1793,8 +2690,14 @@ def validate_evidence(record: object) -> list[str]:
     return problems
 
 
-def validate_evidence_file(path: Path, report: Report) -> dict | None:
-    """Parse one evidence file and report its problems. Returns the record."""
+def validate_evidence_file(
+    path: Path, report: Report, now: datetime | None = None
+) -> dict | None:
+    """Parse one evidence file and report its problems. Returns the record.
+
+    ``now`` is the instant the record's ``checkedAt`` is judged against; see
+    :func:`validate_evidence`.
+    """
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
@@ -1802,11 +2705,14 @@ def validate_evidence_file(path: Path, report: Report) -> dict | None:
         return None
     report_unsafe_characters(path, text, report)
     try:
-        record = json.loads(text)
-    except json.JSONDecodeError as error:
-        report.error(path, f"not valid JSON: {error}")
+        record = load_json(text, "evidence JSON")
+    except JSONInputError as error:
+        if error.json_error is not None:
+            report.error(path, f"not valid JSON: {error.json_error}")
+        else:
+            report.error(path, f"not valid JSON: {error}")
         return None
-    problems = validate_evidence(record)
+    problems = validate_evidence(record, now=now)
     for problem in problems:
         report.error(path, problem)
     return record if not problems else None
@@ -1973,8 +2879,12 @@ def main(argv: list[str]) -> int:
         evidence_files.extend(find_evidence_files(target))
     if evidence_files:
         hashes = fixture_hashes([r for r in roots if r.is_dir()])
+        # One clock for the whole run: every record is judged against the
+        # same instant, so two records cannot disagree because the run
+        # straddled a second boundary.
+        now = datetime.now(UTC)
         for path in evidence_files:
-            record = validate_evidence_file(path, combined)
+            record = validate_evidence_file(path, combined, now=now)
             if record is not None:
                 check_evidence_against_fixtures(path, record, hashes, combined)
 

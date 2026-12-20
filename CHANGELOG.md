@@ -12,6 +12,580 @@ discussion and diff. New entries must include that link; see
 
 ### Added
 
+- Add deterministic offline Protocol 30 XDR fixtures for CAP-84 muxed
+  contract addresses and CAP-88 millisecond-resolution `StellarValue` arms.
+  The independent Python codec tests assert the decoded fields and timestamp
+  relationship; structural evidence remains separate from live Testnet RPC
+  identity evidence. [PR #497](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/497).
+- Add a verified Protocol 30 Testnet-only fixture release path with fail-closed capture checks,
+  scoped tags, security tests and release documentation. No Protocol 30 Futurenet
+  or Mainnet claim. [PR #489](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/489).
+- Initial Protocol 30 Testnet RPC version-info fixture, live read-only evidence, pack registry and negative version tests. Existing Protocol 29 fixtures are unchanged. [PR #488](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/488).
+- A JSON Schema for the `--format json` report the validator prints (#333).
+  `schemas/validator-report-v1.schema.json` describes the F-023 document --
+  the `valid` flag, the `errors` and `warnings` diagnostics (`path`, `id`,
+  `line`, `message`) and the derived `summary` counters -- and
+  `tests/test_schema.py` validates real output from passing, failing and
+  warning runs of `python3 tools/validate/validate.py --format json` against
+  it with `tools/validate/jsonschema_lite.py`, together with negative cases
+  for a
+  missing required field, a wrong type, an incomplete diagnostic and an
+  unknown extra property. See
+  [PR #477](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/477).
+- Protocol 27 pack `protocol-27/` is now documented instead of silently empty:
+  `protocol-27/README.md` and `docs/protocol-27.md` explain why the pack has
+  no fixtures yet (CAP-0071-01 and CAP-0071-02 are authorization-semantics
+  changes, not new top-level XDR types, and no fixture has yet been verified
+  against an authoritative upstream source for this repository's evidence
+  standard). Tests asserting the gap live in `tests/test_pack_protocol_27.py`.
+  ([PR #480](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/480))
+
+### Changed
+
+- RPC contract coverage now completes F-020 (#282): `[request]` is described
+  in the JSON Schema, `field-one-of` and the engine-supported `integer`
+  `field-type` are validated and evaluated by the live-capture verifier; the
+  engine vocabulary is pinned to Protocol-Canary commit
+  `cf4d7e7a5338b1513694711796236a04a0f312b2`. The
+  contract's `field-range` wording is represented by the engine's actual
+  `field-number-range` parser name, so the validator cannot accept a fixture
+  the engine rejects. See [issue #282](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/282).
+- Five unredacted, offline structural response vectors now cover the supported
+  live Testnet RPC methods required by F-042 (#299): `getNetwork`,
+  `getLatestLedger`, `getVersionInfo`, `getHealth` and `getFeeStats`, with
+  positive shape checks and negative mutations. See
+  [issue #299](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/299).
+- ScVal recursion vectors now cover empty Vec/Map values, nested Vec/Map/
+  Address structures, integer boundaries, malformed recursive payloads and a
+  caller-configured `stellar-xdr 28.0.1` depth boundary. The vectors explicitly
+  record that `Limits::none()` is unlimited rather than inventing a depth-8
+  protocol rule. See
+  [issue #303](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/303).
+  ([PR #480](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/480))
+
+- Three StellarValue decode-failure boundary fixtures (#340), in the new
+  `protocol-28/xdr/boundaries/` directory:
+  `p28-xdr-stellar-value-boundary-truncated` (a truncation at 44 of 48 bytes,
+  cutting off the ext discriminant),
+  `p28-xdr-stellar-value-boundary-trailing-bytes` (a complete value with one
+  4-byte zero word appended) and
+  `p28-xdr-stellar-value-boundary-unknown-ext-discriminant` (the ext
+  discriminant changed from 0 to the undefined 3) — the three standard ways
+  an XDR decoder is expected to fail, none of which the pack's StellarValue
+  fixtures covered. Every payload is derived from a crate-produced encoding
+  by the byte rule its header records, with the exact `cargo` generation
+  command and the `stellar-xdr` 28.0.1 crate version stated in each header;
+  the crate rejects all three, and `stellar-canary` 0.2.0 reports 3 of 3
+  correctly rejected (2026-10-26 UTC). Pack README table, fixture-count
+  badge and `docs/protocol-28.md` updated. See
+  [#340](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/340).
+
+- Every job in `validate.yml`, `engine-drift.yml` and `live-evidence.yml` now
+  sets `timeout-minutes` (F-133), so a hung connection or a stuck build cannot
+  hold a runner for GitHub's 360-minute default and block the next scheduled
+  run: `validate` 10, `coverage` 10, `changelog` 10, `markdown-links` 15,
+  `source-links` 20, `engine-drift` 30, `capture` 15. Only those lines and a
+  comment above each were added. See
+  [PR #475](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/475).
+- Boundary tests for `tools/evidence/capture_live.py` (F-134). They pin
+  `field-number-range` at, just inside and just outside both limits (and the
+  "not a number" and missing-field reports), `values_equal` for values of
+  different types, the `getNetwork` facts that become evidence (an empty,
+  missing or non-string passphrase and a missing, boolean or negative
+  `protocolVersion` each refuse the run and write nothing; `0` is accepted),
+  and the two-space, single-trailing-newline output of `render_json`. Tests
+  only; the tool is unchanged. See
+  [PR #475](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/475).
+- `tools/scaffold/new_fixture.py` checks its arguments before it writes anything
+  (F-126). `--id` must fully match the id pattern in
+  `schemas/fixture-v1.schema.json`, so `../../x`, `a/b`, an id ending in a
+  newline and `p28_rpc_under` are refused; `--category` may not be empty or
+  contain a control character, a double quote, a backslash or a path separator,
+  and the cap-directory rule uses a full match, so `cap-0083` followed by a
+  newline no longer creates a directory. As a last defence the target must
+  resolve inside `<output-dir>/protocol-<N>/`. Each refusal exits 1 with one
+  line on stderr and leaves no file or directory behind; valid requests produce
+  the same paths and content as before. See
+  [PR #475](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/475).
+- A test keeps `docs/tools.md` honest about repository paths (F-132). Every
+  backtick-quoted path under `tools/`, `tests/`, `schemas/`, `docs/`,
+  `protocol-NN/` or `.github/` must exist (placeholders and globs are skipped),
+  and a miss is reported with its line number. It found the one wrong name, now
+  corrected: the manifest tool's exit-code table pointed at
+  `schemas/manifest-v1.schema.json`, whose real name is
+  `schemas/release-manifest-v1.schema.json`. See
+  [PR #475](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/475).
+- Ruff lint check in CI (F-334). `ruff.toml` pins the rule set (`E`, `F`, `W`,
+  `I`, `B`, `UP`; `E501` and `E402` ignored with reasons) and the workflow runs
+  `ruff check .` with Ruff 0.17.2. The existing findings are fixed in the same
+  change: unused imports and variables, import order, quoted annotations,
+  `assertRaises(Exception)` narrowed to the errors the schema mirrors raise,
+  and three tests in `tests/test_validate.py` that a later test of the same
+  name was silently replacing now run under their own names. See
+  [PR #476](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/476).
+- The validator rejects non-public hosts (F-114). A `source_reference` URL or a
+  verification record's `endpointHost` that names `localhost`, a local-only
+  suffix (`.localhost`, `.local`, `.localdomain`, `.internal`, `.home.arpa`),
+  an IPv4 address in a private, loopback, link-local, carrier-grade NAT,
+  documentation, benchmarking, multicast or reserved range, or an ambiguous
+  numeric host such as `2130706433` or `0x7f.1`, is now an error, and so is a
+  bracketed IPv6 literal in a `source_reference` URL. The check is offline and
+  deterministic (`non_public_host_problem` in `tools/validate/validate.py`); it
+  does not resolve DNS, so a public-looking name such as `127.0.0.1.nip.io`
+  that resolves to a private address is out of its reach. DNS, redirect and
+  runtime protection is the link checker's job (F-108). The one exception is
+  a dry-run record whose `network.name` is `local-mock` (written by
+  `capture_live.py --local-endpoint`), which may name `127.0.0.1` or
+  `localhost`. Documented in
+  `CONTRIBUTING.md`; `tests/test_validate.py` covers each range and form. Closes
+  [issue #396](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/396).
+  ([PR #414](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/414))
+
+- `tools/validate/check_source_links.py` only contacts publicly routable
+  destinations (F-108). Fixture content is contributor-controlled, but the
+  scheduled job runs on the repository runner's network, so a `source_reference`
+  such as `https://169.254.169.254/`, `https://localhost/` or a public URL that
+  redirects to a private one could make the runner request an internal endpoint
+  and report its reachability in the job summary. The destination is now vetted
+  before every request, including each redirect hop and the empty-POST fallback
+  after an HTTP 405: IP literals (including the decimal, hexadecimal and octal
+  IPv4 forms and IPv6) are judged without DNS, a name is refused if any
+  resolved address is loopback, private, link-local, unique-local,
+  carrier-grade NAT, multicast, reserved or unspecified (IPv4-mapped IPv6 is
+  unwrapped first), and the socket dials the exact address that was validated
+  while TLS keeps using the original host name, so a changed DNS answer cannot
+  move the connection. A refusal reads `Failed (refused: non-public address)`
+  and never names the resolved address. There is no flag or environment
+  variable to weaken the policy; tests inject one. Documented in
+  `CONTRIBUTING.md`; the tests replace DNS and the socket layer with fakes.
+  Closes
+  [issue #390](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/390).
+  ([PR #436](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/436))
+
+- `tools/validate/check_source_links.py` escapes every value it writes into the
+  Markdown job summary (F-107). The URL, the fixture file name and the result
+  detail come from fixture content, file names and exception text, so a fixture
+  author could add table cells, split a row across lines or smuggle a live link
+  or raw HTML into the summary maintainers read; even a plain `|` in a URL broke
+  the table. Line breaks now become a space, `&`, `<`, `>`, `[`, `]`, backticks
+  and backslashes become HTML entities, and `|` becomes `\|`, so every row keeps
+  exactly three cells and nothing in a cell can form a link, tag or code span.
+  Ordinary URLs contain none of those characters and are unchanged. Five new
+  tests in `tests/test_check_source_links.py`. Closes
+  [issue #389](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/389).
+  ([PR #435](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/435))
+
+- `tools/validate/jsonschema_lite.py` supports the `allOf` keyword (F-113): the
+  instance is checked against every subschema in order and each failure is
+  reported, with the subschema's location in a schema error such as
+  `$.allOf[1]`. Sibling keywords are still applied next to `allOf` (including
+  when the instance has the wrong type), an empty or non-list `allOf` and an
+  entry that is not a schema are schema errors, and a local `$ref` inside a
+  subschema resolves as before. A schema that uses an unsupported keyword
+  such as `if` is still rejected, which keeps the fixture schema's behavior in
+  `tests/test_validate.py` unchanged. Eight new tests in
+  `tests/test_jsonschema_lite.py`. Closes
+  [issue #395](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/395).
+  ([PR #417](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/417))
+
+- `tools/validate/check_root_files.py` (F-054): a CI guard, run by the validate
+  workflow, that fails when a file or directory outside an explicit allow-list
+  appears in the repository root (`protocol-NN/` packs are always allowed), so a
+  stray scratch file can no longer be committed unnoticed. It reads the root
+  from `git ls-files` (falling back to a directory scan outside a git
+  checkout), exits 1 and names each unexpected entry, and uses only the
+  standard library. The same change removes the three stray root files it
+  would have caught: `PR_DESCRIPTION.md`, `diff.txt` and `main_CONTRIBUTING.md`.
+  `tests/test_check_root_files.py` covers the allow-list, path normalization,
+  the git and fallback listings and the exit codes. Closes
+  [issue #328](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/328).
+  ([PR #399](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/399))
+
+- Protocol 29 coverage now includes a Protocol 28-versus-29 RPC mismatch
+  fixture, with separate Testnet and Futurenet verification records whose
+  passphrases are validated against their network names. The release pack
+  tests also cover deterministic archives and D-06 limits, and `pack.py
+  --verified` requires valid, passing CF-04 evidence for every fixture.
+  Closes
+  [issues #294](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/294),
+  [#293](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/293),
+  [#292](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/292),
+  and [#266](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/266).
+  ([PR #468](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/468))
+
+- `schemas/run-record-v1.schema.json` and `tools/release/run_records.py`: the
+  pack-by-engine run record and its reader (issue #367). A record names one
+  exact engine version, the CF-02 pack digest of the pack it ran against, the
+  RFC 3339 UTC instant of the run, the verifier and the outcome; a range, a
+  future date, a record for another pack or a malformed file is refused.
+  `tools/release/manifest.py --runs DIR` sets `compatibleEngines[].verified`
+  to `true` only for an engine version whose record names that exact engine,
+  that exact pack digest and a passed run; without `--runs`, and with an
+  empty record directory, every engine stays unverified exactly as before.
+  The tool never writes a record: a record comes from an actual run.
+  `docs/run-records.md` states the format and the rule. Closes
+  [issue #367](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/367).
+  ([PR #425])
+- `tools/common/atomic_write.py` writes release artifacts atomically, and
+  `tools/pack/pack.py`, `tools/release/manifest.py` and
+  `tools/registry/generate.py` use it for every output, including the
+  `sha256sum`-format checksum file. The bytes of the archive, the manifest,
+  the checksum file and the registry are unchanged; only the way they are
+  published is. A release artifact now appears under its final name only
+  once it is complete: the temporary file is created in the destination
+  directory (so the replacement is on the same filesystem), written, flushed
+  and `fsync`ed, then moved into place with `os.replace`, and the containing
+  directory is `fsync`ed afterwards on POSIX. An interrupted write leaves
+  either no file or the previous complete content, and never a partial file
+  under the final name; the temporary file is removed and the original error
+  propagates. `tests/test_atomic_write.py` covers the failure paths, the
+  replacement of an existing file, concurrent writers, and the SHA-256
+  baselines of the four protocol-28 artifacts, which are byte-for-byte
+  identical to the ones the tools produced before this change. Closes
+  [issue #345](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/345).
+  ([PR #409](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/409))
+- `tests/test_verify_archive_hostile.py` and `tests/hostile_archives.py` add
+  a hostile-archive corpus for `tools/pack/verify_archive.py`. Every input is
+  built locally with the standard library from the real `protocol-28` pack and
+  is deterministic, so the corpus is regenerated rather than downloaded. The
+  corpus covers malformed tar headers, invalid UTF-8 names, NUL bytes in a
+  name, PAX path overrides, FIFO, symbolic and hard link entries, setuid bits,
+  absolute and `..` paths, duplicate and case-fold duplicate paths, GNU long
+  names, GNU sparse entries, truncated headers, truncated member data and
+  truncated gzip streams, concatenated gzip members, trailing bytes after the
+  tar end markers, and extra files at the archive root and inside the pack
+  directory. Each case runs the `verify_archive.py` command line tool and
+  asserts the exit code (0 valid, 1 invalid, 2 unreadable), that no traceback
+  is printed, and that nothing is written outside the verifier's own
+  temporary directory. Every case names the CF-06 clause it exercises and is
+  classified as `rejected`, `accepted` or `policy-decision`. Five cases are
+  accepted today and are listed with the follow-up a maintainer has to make:
+  trailing bytes after the tar end markers, a concatenated gzip member, an
+  extra file at the archive root, an extra file inside the pack directory,
+  and (as a control) a tar header with a wrong magic but a valid checksum.
+  Accepting an archive is not, on its own, evidence of an exploitable
+  problem; it is a question about what the contract says. The tools
+  themselves are unchanged. Closes
+  [issue #346](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/346).
+  ([PR #409](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/409))
+- `tests/test_jsonschema_differential.py` compares
+  `tools/validate/jsonschema_lite.py` with the reference Draft 2020-12
+  implementation from a pinned `jsonschema` development dependency. The
+  instances are the ones the repository produces -- the registry for
+  `protocol-28`, the manifest for the archive built from it, and the
+  checked-in `upstream-matrix.json` -- each mutated one fault at a time from
+  a fixed seed, plus hand-written edge cases for `pattern`, `uniqueItems`,
+  numeric bounds, booleans against integers and `additionalProperties`. A
+  mismatch is reported with the schema name, the JSON Pointer of the instance
+  node, the instance, both verdicts and the seed. The differences that are
+  known and reviewed are recorded in the test module: JSON Schema 2020-12
+  calls `1.0` an integer and compares `const` and `enum` by value, while
+  `jsonschema_lite` requires a Python `int` and compares by type name, so it
+  is stricter in three cases and more permissive in one (`enum` keeps `true`
+  and `1` apart in JSON Schema, but not in `jsonschema_lite`; no schema in
+  scope uses `enum` with a numeric member). A difference that is not on that
+  list fails the test. `requirements-differential.txt` pins the dependencies
+  with the SHA-256 of every published artifact, and
+  `.github/workflows/schema-differential.yml` runs the comparison on manual
+  dispatch and on a schedule, with read-only permissions and actions pinned
+  to commit SHAs. The default test suite installs nothing: the comparison
+  skips itself with a clear message when `jsonschema` is not importable.
+  Closes
+  [issue #347](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/347).
+  ([PR #409](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/409))
+- `tests/test_build_environment.py` adds a regression guard that the
+  archive, the registry and the manifest do not depend on the environment
+  they are built in. The three release tools are run in temporary copies of
+  the repository under different time zones, locales, `PYTHONHASHSEED`
+  values and process umasks; the outputs are compared byte for byte, and the
+  same pack written in reversed and shuffled order is compared as well. The
+  guard covers one operating system and one Python version -- the ones it is
+  run on -- and does not claim cross-operating-system or
+  cross-Python-version reproducibility. The guard is proved to have teeth: a
+  scratch copy of the packer that leaks the time zone into the gzip header is
+  caught, and the production tools are never modified. Closes
+  [issue #349](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/349).
+  ([PR #409](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/409))
+- `tools/validate/validate_registry.py` — cross-validates a pack's fixtures
+  against its committed `registry-v1.json` (issue #273, CF-02 section 6 rules
+  2 and 3): every regular `*.toml` on disk must be listed in the registry,
+  every listed fixture and payload must exist on disk, and every recorded
+  `sha256` must equal the file's bytes — an orphaned fixture, a phantom entry
+  or a drifted hash is rejected by path (exit 1), while an unusable registry
+  is input error (exit 2). Without arguments every `protocol-*` directory is
+  checked; freshness and `packDigest` stay with CI's regeneration diff.
+  `tests/test_validate_registry.py` covers the three rejections, payload
+  entries, unusable inputs and the CLI contract (24 tests), and
+  `docs/tools.md` records the command-line contract. Closes
+  [issue #273](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/273).
+  ([PR #473](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/473))
+
+- `tools/inventory/compare.py`: a standard-library tool that compares the
+  inventory `stellar-canary fixtures --format json` prints (CA-02,
+  `inventoryVersion` 1) with a pack's `registry-v1.json`, asserting that the
+  engine's loader discovered exactly the fixtures the registry lists, each
+  with the same `surface` and `category`. It reports fixtures the engine did
+  not discover, fixtures the registry does not list, and one entry per
+  mismatched attribute; it exits `0` only when the inventories match, `1` when
+  they differ, and `2` for an input it cannot compare (a missing or unreadable
+  file, a document that is not UTF-8 or JSON, an unknown `inventoryVersion`,
+  `fixtureFormat` or `registryVersion`, `directoryFound: false`, a
+  `counts.total` that contradicts the fixture list, a duplicate fixture id, a
+  registry that does not conform to `schemas/registry-v1.schema.json`, or an
+  inventory and a registry for different protocols). The documented empty
+  baseline (`protocol-29/registry-v1.json`, `fixtures: []`) is compared as a
+  real empty inventory rather than refused, so a fixture the engine discovers
+  but the registry does not list is reported as the difference it is.
+  `--format json` prints one deterministic document for CI. Documented in
+  `docs/tools.md`; the tests cover a match, every difference kind, both output
+  formats, standard input, and each unusable-input path. Closes
+  [issue #279](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/279).
+  ([PR #467](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/467))
+
+- `tests/fixtures/rpc/`: one fixture per RPC method F-017 added
+  (`get-health`, `get-version-info`, `get-fee-stats`), so the accepted
+  vocabulary is exercised by a fixture and not only by a constant. The
+  validator and schema already accepted the three names; what was missing was
+  a fixture for each method and a test for the schema leg (the schema's
+  `allOf`/`if`/`then` blocks are outside `jsonschema_lite`'s supported subset,
+  so the RPC method enum is checked directly). `tests/test_validate.py` now
+  validates the three files structurally, asserts each `method` is in the
+  schema enum, and asserts the misspellings `get_health`, `getHealthy` and
+  `get_fee_stats` are rejected with a diagnostic that lists the allowed
+  names. Each fixture documents the answer shape captured live from
+  `https://soroban-testnet.stellar.org` on 2026-10-22 and asserts only what
+  `canary-rpc`'s typed models expose, by type where a value moves with the
+  network. They live under `tests/fixtures/` rather than in a pack because
+  every RPC fixture of a pack must be capturable by
+  `tools/evidence/capture_live.py`, whose allowlist is exactly the three
+  read-only methods CF-04 section 8 names. Closes
+  [issue #280](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/280).
+  ([PR #467](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/467))
+
+- Cross-platform and multi-Python validation matrix in `.github/workflows/validate.yml`
+  running structural fixture validation, verification record checks, fixture-count
+  badge currency, and the repository test suite on Windows (`windows-latest`, Python 3.11),
+  macOS (`macos-latest`, Python 3.11), and newer Python versions (`ubuntu-latest`, Python 3.12
+  and 3.13) with `fail-fast: false`, preserving the primary Ubuntu Python 3.11.16 job. Tooling
+  and test suites audited and hardened for cross-platform execution, path normalization, UTF-8
+  encoding, and deterministic newline handling. Closes
+  [issue #330](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/330).
+
+- Thirty-four `protocol-28/xdr/scval/` fixtures covering the scalar `ScVal`
+  variants, which the pack previously had no evidence for: the primitives
+  (`void`, `bool` true and false, `u32`, `i32`, `u64`, `i64`, `timepoint`,
+  `duration`), the wide integers (`u128`, `i128`, `u256`, `i256` at their
+  minimum, maximum and zero, plus a `u128` with the high bit set), and
+  `bytes`, `string` and `symbol` at empty, small and — for `symbol` — the
+  `SCSYMBOL_LIMIT` boundary of 32 bytes. Seven decode-failure fixtures complete
+  the set: six truncations and a 33-byte symbol. Every payload was produced by
+  the official `stellar-xdr` 28.0.1 crate (features `base64`, `alloc` —
+  `rustc 1.99.1`, generated 2026-10-22 UTC) through a recorded construction
+  expression, never hand-assembled, and the same program asserted that
+  `from_xdr_base64` round-trips each valid value and rejects each invalid one
+  (`failed to fill whole buffer` for the truncations, `xdr value max length
+  exceeded` for the 33-byte symbol). The `u128` high-bit fixture is valid
+  input and its header distinguishes it by ScValType discriminant from the
+  bit-identical `i128` minimum; `u8` and `i8` are not ScVal variants and no
+  fixture invents one. Every header cites `Stellar-contract.x` (plus
+  `Stellar-types.x` where a typedef is involved) at `stellar/stellar-xdr`
+  v28.0 (commit `9c9c145`) with file and line ranges, labels its bytes as
+  synthetic structural values, and claims no network observation. All 34 pass
+  `tools/validate/validate.py` and agree with `tests/scval_xdr.py` (decode and
+  re-encode bit-for-bit; the seven invalid payloads rejected), and all 34 pass
+  the engine offline (`stellar-canary 0.2.0`, `Protocol-Canary` commit
+  `bc13306`): 27 round-trips byte-for-byte, 7 correctly rejected. The
+  `protocol-28` pack's CF-04 structural records were regenerated, so
+  `protocol-28/evidence/records/` holds one record per fixture. Closes
+  [issue #360](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/360).
+  ([PR #439])
+
+- Fourteen `protocol-28/xdr/scval-composite/` fixtures covering the composite
+  and address `ScVal` variants: `Vec` absent, present-but-empty, one element and
+  three heterogeneous elements; `Map` empty, one entry, three entries, one
+  level of map-in-vec nesting, and an encoding with non-ascending keys; and
+  `Address` in both the account and contract arms. Three decode-failure
+  fixtures complete the set: a vec whose count exceeds its data, a map cut
+  after its key, and an address with an undefined `SCAddressType`. The vec and
+  map fixtures pin the optional-pointer distinction (`SCVec *`/`SCMap *`), so
+  an absent container and a present-but-empty one are shown to be different
+  encodings. The non-ascending map records an observation: the pinned crate's
+  `from_xdr_base64` accepted it and re-encoded it unchanged, and the engine
+  passed it offline, so neither enforces ascending entry order on decode at
+  these versions. Every payload was produced by the official `stellar-xdr`
+  28.0.1 crate (features `base64`, `alloc` — `rustc 1.99.1`, generated
+  2026-10-22 UTC) through a recorded construction expression, never
+  hand-assembled; the three invalid payloads are documented mutations of
+  crate-produced values that the same crate rejects (`failed to fill whole
+  buffer` twice, `xdr value invalid` once). Address bytes are labelled
+  synthetic structural values — 0x11-filled is not a real account key and
+  0x22-filled is not a real contract id — and no fixture targets a depth limit
+  (open #303). Every header cites `Stellar-contract.x` and `Stellar-types.x`
+  at `stellar/stellar-xdr` v28.0 (commit `9c9c145`) with file and line ranges.
+  All 14 pass `tools/validate/validate.py` and agree with `tests/scval_xdr.py`
+  (11 roundtrips byte-for-byte, 3 rejected), and all 14 pass the engine offline
+  (`stellar-canary 0.2.0`, `Protocol-Canary` commit `bc13306`). The pack's
+  CF-04 structural records were regenerated, so `protocol-28/evidence/records/`
+  holds one record per fixture. Closes
+  [issue #361](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/361).
+  ([PR #440])
+
+- `docs/releasing.md`: comprehensive release guide detailing pre-release checks,
+  build and verification commands with real outputs, tag naming and immutability rules,
+  automated vs manual steps, post-release verification, and rollback procedures
+  (issue #339). Linked from `README.md` and `CONTRIBUTING.md`. Closes
+  [issue #339](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/339).
+- `tools/validate/validate.py` and `schemas/fixture-v1.schema.json`: accept
+  the lookup and paged RPC methods (`get-ledger-entries`, `get-transaction`,
+  `get-ledgers`, `get-transactions`, `get-events`) alongside `get-network`
+  and `get-latest-ledger`, and enforce `[request]` table validation according
+  to CA-01-K. Closes
+  [issue #326](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/326).
+
+- Eleven `protocol-28/xdr/ledger-entry/` fixtures covering the ledger-entry arms
+  that matter to the protocol: `ACCOUNT`, `TRUSTLINE`, `CONTRACT_DATA`,
+  `CONTRACT_CODE` and `TTL`, each with a roundtrip and at least one
+  decode-failure fixture (six in total: four end-of-structure truncations, a
+  contract-code blob cut inside its length prefix, and a trustline whose
+  `TrustLineAsset` discriminant is changed from `ASSET_TYPE_CREDIT_ALPHANUM4`
+  to the undefined value 9). Every payload was produced by the official
+  `stellar-xdr` 28.0.1 crate (features `base64`, `alloc` — `rustc 1.99.1`,
+  generated 2026-10-22 UTC) through a recorded construction expression, never
+  hand-assembled; the same program asserted that `from_xdr_base64` round-trips
+  each valid entry and rejects each invalid one (`failed to fill whole buffer`
+  for the five truncations, `xdr value invalid` for the undefined asset type).
+  Every id, hash, key and balance is a synthetic structural value: the account
+  ids, issuer, contract id, code hash and TTL key hash are fixed placeholders,
+  the contract-code bytes are the four-byte WebAssembly magic used only to
+  exercise the opaque path and are not a WASM module, `example.test` is a
+  documentation domain, and no secret key appears anywhere. Each header cites
+  `Stellar-ledger-entries.x` at `stellar/stellar-xdr` v28.0 (commit
+  `9c9c145`) with file and line ranges, including the extension unions. The
+  independent standard-library codec in `tests/xdr_codec.py` was extended with
+  the five arms and checks all eleven fixtures (5 roundtrips byte-for-byte, 6
+  rejected). All eleven pass `tools/validate/validate.py` and the engine
+  offline (`stellar-canary 0.2.0`, `Protocol-Canary` commit `bc13306`): 5
+  round-trips byte-for-byte, 6 correctly rejected. The pack's CF-04 structural
+  records were regenerated, so `protocol-28/evidence/records/` holds one record
+  per fixture (42). Closes
+  [issue #363](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/363).
+  ([PR #444])
+
+- `tools/pack/archive_digests.py` and `.github/workflows/archive-baseline.yml`:
+  a cross-platform baseline for the pack archive (issue #365). Every cell of
+  the platform and Python-version matrix builds the `protocol-28` archive with a
+  fixed version string and uploads the SHA-256 of the compressed `.tar.gz` and
+  of the uncompressed tar stream, together with the Python and zlib versions
+  that produced them; a final job compares the cells, fails when the
+  uncompressed digests differ (naming the first differing byte and the tar
+  member) and reports a compressed-digest difference as an observation only.
+  The first measured run found that the Windows checkout rewrote the fixture
+  files to CRLF, so the archive was not the same on every platform; `.gitattributes`
+  now checks the hashed files out with `eol=lf` and the second run agrees in
+  all nine cells. `docs/archive-reproducibility.md` records both runs and
+  states that no cross-platform byte equality is claimed for the compressed
+  archive. Closes
+  [issue #365](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/365).
+  ([PR #423])
+- `tools/evidence/capture_live.py` and `.github/workflows/live-evidence.yml`: the
+  scheduled read-only verification job (CF-04-E) that keeps the live RPC
+  evidence fresh (issue #368). The script calls only the read-only methods
+  CF-04 section 8 names (`getNetwork`, `getLatestLedger`, `getVersionInfo`)
+  on an approved endpoint, with no credentials, and refuses any other method
+  or endpoint before a request is made; a write call cannot be configured.
+  Each call that really happened is saved as a capture in the same envelope
+  the hand-taken corpus uses, and each RPC fixture gets a CF-04 verification
+  record with `method: "live-read-only"`, the SHA-256 of the fixture file,
+  `checkedAt` equal to the capture's `capturedAt`, and `observedProtocol`
+  copied from the real `getNetwork` answer. A call that fails, times out or
+  answers with something that is not a JSON-RPC result leaves no capture and
+  no record, and the run fails. The workflow runs on a weekly cron and
+  uploads the captures and the records as an artifact; the exact schedule,
+  endpoints, storage and record location stay maintainer decisions, each in
+  one place. `docs/live-verification.md` describes the schedule, the
+  endpoints, the outputs and the failure behaviour. Closes
+  [issue #368](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/368).
+- `tools/evidence/record_structural.py`: writes CF-04 verification records for
+  the structural check of a pack. The tool runs the check, then writes one
+  record per fixture with the SHA-256 of the file as it is on disk, the
+  instant the check ran and `method: "structural"`; it writes nothing when a
+  fixture does not validate, never derives an instant from a date-only header
+  comment and never records a live observation. The 23 records of the
+  `protocol-28` pack are in `protocol-28/evidence/records/`,
+  `docs/verification-records.md` states what they say and what they do not,
+  and the validate workflow now checks them. Closes
+  [issue #366](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/366).
+  ([PR #424])
+- Eight `protocol-28/xdr/transaction-envelope/` fixtures covering every arm of the
+  `TransactionEnvelope` union, which the pack previously had no evidence for:
+  `p28-xdr-transaction-envelope-v0-roundtrip` and
+  `p28-xdr-transaction-envelope-v0-decode-failure` (the `ENVELOPE_TYPE_TX_V0` arm),
+  `p28-xdr-transaction-envelope-v1-roundtrip` and
+  `p28-xdr-transaction-envelope-v1-decode-failure` (the `ENVELOPE_TYPE_TX` arm),
+  `p28-xdr-transaction-envelope-soroban-invoke-roundtrip` and
+  `p28-xdr-transaction-envelope-soroban-invoke-decode-failure` (a v1 envelope whose single
+  operation is `INVOKE_HOST_FUNCTION`) and
+  `p28-xdr-transaction-envelope-fee-bump-roundtrip` and
+  `p28-xdr-transaction-envelope-fee-bump-decode-failure` (the `ENVELOPE_TYPE_TX_FEE_BUMP`
+  arm). Every payload was produced by the official `stellar-xdr` 28.0.1 crate
+  (features `base64`, `alloc` — `rustc 1.99.1`, generated 2026-10-22 UTC) via a recorded
+  construction expression, never hand-assembled; the four decode-failure payloads are
+  documented mutations of those crate-produced values (three truncations — 150 of 212, 100 of
+  244 and 130 of 328 bytes — and one envelope-type discriminant changed to an undefined
+  value) that the same crate's `from_xdr_base64` rejects with `failed to fill whole buffer`
+  or `xdr value invalid`. The source accounts, payment destinations, contract id, signature
+  hints and signatures are labelled synthetic structural values in the headers, no secret
+  key is used anywhere, no fixture claims a network observation or a submitted transaction,
+  and each header cites `Stellar-transaction.x` (plus the ledger-entries, types and contract
+  files) at `stellar/stellar-xdr` v28.0 (commit `9c9c145`) with file and line ranges. All
+  eight pass the engine offline (`stellar-canary 0.2.0`, `Protocol-Canary` commit
+  `bc13306`): the four roundtrips byte-for-byte, the four decode-failures because the
+  engine rejects the value. Eight CF-04 structural verification records were added for
+  the new fixtures with `tools/evidence/record_structural.py`, and the pack's records
+  were regenerated, so `protocol-28/evidence/records/` holds one record per fixture
+  (31). Closes
+  [issue #362](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/362).
+  ([PR #434])
+
+- `tools/registry/diff.py`: Compares two fixture registries and reports which fixtures were
+  added, removed or changed — the same id with a different file hash — so a pack release can
+  be described from the registry data instead of by hand from `git log`. The output is three
+  sorted lists keyed by fixture id — added, removed and changed — with the old and new file hash
+  for a changed fixture, plus a separate list of fixtures that only moved, and the pack digest of
+  each registry, in `text`, `json` or `markdown` (a CHANGELOG block) format.
+  Both inputs are validated against `schemas/registry-v1.schema.json` before they are compared,
+  and the rules a schema cannot express — a duplicate fixture id, an empty fixtures list — are
+  checked too. Comparing registries of different protocols is refused unless
+  `--allow-protocol-mismatch` is given. The exit code is 0 even when the registries differ, and
+  2 for unusable input. `make registry-diff OLD=... NEW=...` runs it; `tests/test_registry_diff.py`
+  covers the comparison, the validation rules, the command line and two registries generated from
+  this repository's own pack at two different states. Closes
+  [issue #338](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/338).
+
+- `tools/common/pack_limits.py`: Shared pack extraction limits approved under decision
+  D-06 (CF-02 section 7, CF-06 section 6: 2,000 files, 16 MiB total uncompressed, 1 MiB per file,
+  path depth 8) shared between `validate.py`, `generate.py`, and `pack.py`. `tools/validate/validate.py`
+  enforces all four limits with bounded reads (`read(limit + 1)`) and `stat()` bounds for pack
+  members (CF-02 section 2), reporting violations with pack-relative paths and limits.
+  `tools/registry/generate.py`'s depth check is aligned to count all path segments including the
+  file name, matching the engine and `pack.py`. Closes
+  [issue #369](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/369).
+- `tools/scaffold/new_fixture.py`: Fixture scaffolding CLI tool that generates template fixtures
+  with five required header sections and explicit `TODO` placeholders for missing evidence/results,
+  intentionally failing `tools/validate/validate.py` until filled in. Closes
+  [issue #353](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/353).
+- `docs/tools.md`: Comprehensive documentation of the command-line behaviors, options, observed
+  exit codes, and output streams for all repository tools (`pack.py`, `verify_archive.py`, `generate.py`,
+  `manifest.py`, `badge.py`, `validate.py`, `schema_sync.py`), including an observations section for
+  existing CLI inconsistencies tested in `tests/test_cli_contracts.py`. Closes
+  [issue #351](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/351).
+- `tests/xdr_codec.py`: Independent pure-Python RFC 4506 XDR codec for `StellarValue` (including
+  basic, signed, and CAP-0083 empty-tx-set) and `ContractExecutable` (including wasm, stellar-asset,
+  and CAP-0085 external-ref), citing `stellar/stellar-xdr` v28.0 (commit `9c9c145953e80990d6ff1ae3a6a973a0ce6d0694`).
+  `tests/test_pack_xdr_independent.py` cross-checks all pack fixtures, ensuring roundtrip bit-identity
+  and verifying structural decode failures. Closes
+  [issue #348](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/348).
+
 - `tools/validate/validate.py` validates Soroban `source_account` and
   `contract_id` with a standard-library-only strkey decoder (RFC 4648 unpadded base32,
   CRC16-XModem checksum, G.../C... version byte) and requires `function` to
@@ -29,6 +603,11 @@ discussion and diff. New entries must include that link; see
   schema and validator remain in sync. Closes
   [issue #344](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/344).
 
+- `tools/validate/check_changelog.py` and pull-request CI workflow job enforcing
+  a CHANGELOG entry under `## [Unreleased]` for changes modifying fixtures
+  (`protocol-*/`), schemas (`schemas/`), or tools (`tools/`) (rule [F-055]),
+  with support for bypassing via the `no-changelog` PR label. Closes
+  [issue #329](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/329).
 - `tools/validate/validate.py` and `schemas/fixture-v1.schema.json` accept
   the `TransactionEnvelope` and `LedgerEntry` XDR type names, matching the
   five variants of `canary-xdr`'s `XdrTypeName` (read at Protocol-Canary
@@ -344,6 +923,66 @@ discussion and diff. New entries must include that link; see
 
 ### Changed
 
+- Hardened contributor and release tooling across four paths: fixture scaffolds
+  now use exclusive creation with failure cleanup; live RPC capture enforces a
+  total response deadline; unsupported schema regexes produce location-aware
+  `SchemaError`s; and registry, evidence, archive and release readers reject
+  duplicate keys, excessive JSON nesting and oversized integers through their
+  existing error paths. Added focused regression coverage without changing
+  fixture data or adding dependencies. Closes issues #457, #456, #455 and #454.
+  ([PR #459](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/459))
+
+- `tools/validate/validate.py` now rejects `expected_base64` on an XDR fixture whose
+  `kind` is not `encode-equals`. The field states the expected encoding, and only an
+  `encode-equals` fixture has one: `canary-xdr`'s loader accepts "kind", "type" and
+  "value_base64" for every other kind and rejects the whole fixture when it finds
+  another key, so a fixture that carried the field with, say, `kind = "roundtrip"` passed
+  this validator and was refused by the engine. The validator now reports `field
+  'expected_base64' is only allowed for kind 'encode-equals', not 'roundtrip'` at the
+  line of the key, once per file, and a fixture whose `kind` is missing, not a string or
+  not a supported kind reports only the kind error. The `encode-equals` behaviour is
+  unchanged: the field is required there, must not be empty and must be valid base64.
+  `schemas/fixture-v1.schema.json` is unchanged, because this is a loader-side rule the
+  schema cannot express — like the other rules the validator enforces — and
+  `tools/validate/schema_sync.py` reports no drift. Closes
+  [issue #398](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/398).
+  ([PR #433])
+- `tools/validate/validate.py` now rejects a verification record whose `checkedAt` is in
+  the future. The instant was checked for being a real RFC 3339 UTC value, but never
+  compared with the clock, so a record dated 2099 was accepted and — because the
+  freshness states of CF-04 section 4 are derived from `checkedAt` — would look
+  "verified" for 73 years, and a record dated tomorrow could never go stale on
+  schedule. `validate_evidence()` and `validate_evidence_file()` take an optional
+  timezone-aware `now`; when it is not given, the current time is read once per run and
+  the same instant is used for every record, so one run cannot judge two records
+  against two clocks. A record may be up to five minutes ahead of the validator's
+  clock, the documented tolerance for skew between the verifier's machine and the
+  validator's. A malformed `checkedAt` still produces only the existing format
+  message, and `capturedAt` in the Protocol 29 captures is unchanged. Closes
+  [issue #397](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/397).
+  ([PR #432])
+- `tools/coverage/report.py --validator PATH` now reports a validator copy it cannot
+  use as one error line naming the path and the reason, and exits 1, instead of
+  dying with an internal `AssertionError` traceback. A file that is not Python, a
+  file with a syntax error, a module that raises while it is executed, and a module
+  that lacks the attributes and capability constants the report reads are all
+  rejected this way; a valid copy and the default behaviour are unchanged, and the
+  text and `--format json` reports of a normal run are byte-identical to before.
+  Closes
+  [issue #393](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/393).
+  ([PR #431])
+
+- `tools/pack/verify_archive.py --manifest` now checks the facts the manifest states about
+  the archive, and not only its archive hash and pack digest. The file name, the size, the
+  entry count, the uncompressed bytes, the version in the file name, the pack name, the
+  manifest version, and the protocols and the registry version of the archived
+  `registry.json` are compared with the archive itself; every difference is reported, with
+  the field, the value the manifest states and the value the archive gives, and the tool
+  exits 1. The entries and the uncompressed bytes are counted by the code that writes the
+  manifest, so the two tools cannot disagree about them. `revision` and
+  `compatibleEngines` are not compared: they cannot be derived from the archive. Closes
+  [issue #416](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/416).
+
 - `tools/validate/validate.py` and `schemas/fixture-v1.schema.json` now
   reject a soroban `[expect]` table containing a key other than `kind` or
   `message_contains`, a non-string `message_contains`, and an empty one.
@@ -445,6 +1084,19 @@ discussion and diff. New entries must include that link; see
 
 ### Known gaps
 
+- **The archive acceptance policy has open questions.** The hostile-archive
+  corpus added in [PR #409](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/409)
+  (issue
+  [#346](https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/346))
+  records five archives that `tools/pack/verify_archive.py` accepts today and
+  that CF-06 does not settle: bytes after the tar end-of-archive markers, a
+  concatenated gzip member, a file at the archive root that is not part of the
+  pack, a file inside the pack directory that is not part of the pack, and a
+  tar header with a wrong magic but a valid checksum. A maintainer has to
+  decide what the contract says about each; the corpus and the verifier are
+  unchanged until then. The corpus is the record of what was observed, not a
+  claim that any of these is exploitable. ([PR #409](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/409))
+
 - **CAP-0086 is not covered.** CAP-0086 (sparse-map host functions) has no
   corresponding top-level XDR type — testing it for real requires a
   deployed Soroban contract that calls
@@ -513,6 +1165,52 @@ discussion and diff. New entries must include that link; see
   actually runnable rather than merely well-formed TOML. See that
   repository's own changelog for the corresponding entry. ([757e1e7])
 
+## [0.1.1] - 2026-11-03
+
+Protocol 29 fixture pack 0.1.1 supersedes the unpublished 0.1.0
+release attempt. It contains one verified RPC network-identity fixture
+for Testnet and Futurenet, not general Protocol 29 compatibility coverage.
+
+### Fixed
+
+- Corrected the pinned `actions/attest-build-provenance` v2.2.3
+  commit after the 0.1.0 tag workflow could not resolve the action.
+  The protected `fixtures-p29-v0.1.0` tag remains unchanged and
+  unpublished. See
+  [PR #486](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/486).
+
+## [0.1.0] - 2026-11-03
+
+Protocol 29 0.1.0 covers one verified RPC network-identity fixture on Testnet and Futurenet. It does not establish broader protocol compatibility. Publication is a separate maintainer decision.
+
+### Changed
+
+- Release selection now maps protocol-scoped tags
+  `fixtures-p28-vX.Y.Z` and `fixtures-p29-vX.Y.Z` to one exact pack; manual
+  dispatch also requires an explicit protocol and version. Protocol 29 verified
+  builds require fresh matched read-only evidence for every fixture on both
+  Testnet and Futurenet, linked to raw captures. Empty packs cannot pass the
+  verified gate, legacy structural history is ignored, and release uploads do
+  not replace existing assets. See
+  [PR #484](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/484).
+- Fixtures CI now installs the complete hash-locked dependency set for the
+  schema-differential suite, including the transitive `typing-extensions`
+  requirement. Source-link checks now use read-only `getNetwork` probes for
+  the approved Testnet and Futurenet RPC services, retain strict GET validation
+  for documentation URLs, and mark Friendbot roots inconclusive without
+  sending a request. See
+  [PR #483](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/483).
+- Protocol 29 now has a sourced RPC identity fixture asserting that
+  `getVersionInfo` reports protocol 29. The old mismatch-named structural
+  records remain unchanged under `protocol-29/evidence/history/verification/`;
+  fresh read-only captures and records separately verify the fixture on
+  Testnet and Futurenet. Registry CI now rejects an empty Protocol 29 pack;
+  the fixture-to-RPC mapping, endpoint passphrase checks and distinct
+  two-network scheduled evidence workflow are covered by tests. The Engine at
+  Protocol-Canary `aa652ef600ab25b36019077684474beb34159f61` separately
+  executed the fixture live on both networks (1 passed on each).
+  See [PR #482](https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/482).
+
 <!-- Link definitions: the pull request or commit that introduced each
      entry above. Commits listed here were pushed directly to `main`
      without a pull request; PR #97, PR #143, PR #176, PR #219, PR #231,
@@ -552,3 +1250,13 @@ discussion and diff. New entries must include that link; see
 [#354]: https://github.com/StellarCanary/ProtocolCanary-Fixtures/issues/354
 [PR #380]: https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/380
 [PR #381]: https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/381
+[PR #425]: https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/425
+[PR #423]: https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/423
+[PR #424]: https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/424
+[PR #433]: https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/433
+[PR #432]: https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/432
+[PR #431]: https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/431
+[PR #444]: https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/444
+[PR #440]: https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/440
+[PR #439]: https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/439
+[PR #469]: https://github.com/StellarCanary/ProtocolCanary-Fixtures/pull/469
