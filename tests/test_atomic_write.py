@@ -323,6 +323,73 @@ class TempFileLocationTest(unittest.TestCase):
         self.assertEqual(_temp_files(self.dir), [])
 
 
+def _windows_error(winerror: int) -> PermissionError:
+    """A PermissionError carrying the Windows error code os.replace would raise."""
+    error = PermissionError(13, "Access is denied")
+    error.winerror = winerror
+    return error
+
+
+class WindowsReplaceRetryTest(unittest.TestCase):
+    """Transient Windows sharing violations are retried; real errors are not."""
+
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmpdir.cleanup)
+        self.dir = self._tmpdir.name
+
+    def test_transient_sharing_violation_is_retried(self) -> None:
+        """A temporary sharing violation does not fail the write."""
+        path = Path(self.dir) / "transient.txt"
+        real_replace = os.replace
+        calls = 0
+
+        def flaky_replace(source, destination) -> None:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise _windows_error(32)
+            real_replace(source, destination)
+
+        with (
+            mock.patch(
+                "tools.common.atomic_write.os.replace", side_effect=flaky_replace
+            ),
+            mock.patch("tools.common.atomic_write.time.sleep") as sleep,
+        ):
+            write_bytes_atomic(path, b"content")
+
+        self.assertEqual(calls, 2)
+        sleep.assert_called_once()
+        self.assertEqual(path.read_bytes(), b"content")
+        self.assertEqual(_temp_files(self.dir), [])
+
+    def test_persistent_sharing_violation_raises_and_cleans_up(self) -> None:
+        """A persistent sharing violation is reported after bounded retries."""
+        path = Path(self.dir) / "persistent.txt"
+        write_bytes_atomic(path, b"original")
+        calls = 0
+
+        def denied_replace(source, destination) -> None:
+            nonlocal calls
+            calls += 1
+            raise _windows_error(5)
+
+        with (
+            mock.patch(
+                "tools.common.atomic_write.os.replace", side_effect=denied_replace
+            ),
+            mock.patch("tools.common.atomic_write.time.sleep") as sleep,
+        ):
+            with self.assertRaises(PermissionError):
+                write_bytes_atomic(path, b"new content")
+
+        self.assertGreater(calls, 1)
+        self.assertEqual(sleep.call_count, calls - 1)
+        self.assertEqual(path.read_bytes(), b"original")
+        self.assertEqual(_temp_files(self.dir), [])
+
+
 class ToolOutputConsistencyTest(unittest.TestCase):
     """Integration: verify the three tools still produce identical output."""
 
