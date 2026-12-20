@@ -163,16 +163,11 @@ class CaptureLiveTests(unittest.TestCase):
                 PACK,
                 output_dir=self.output,
                 local_endpoint=server.url,
-                capture_methods=["getVersionInfo"],
+                capture_methods=["getVersionInfo", "getHealth", "getFeeStats"],
             )
             self.assertEqual(
                 set(server.requests),
-                {
-                    "getNetwork",
-                    "getLatestLedger",
-                    "getLedgers",
-                    "getVersionInfo",
-                },
+                set(capture_live.READ_ONLY_METHODS) | {"getLedgers"},
             )
         self.assertTrue((self.output / "captures" / "get-version-info.json").is_file())
 
@@ -1493,7 +1488,15 @@ class PagedCaptureTests(unittest.TestCase):
     def test_paged_methods_need_a_fixture_and_the_allowlist_stays_closed(self) -> None:
         self.assertEqual(
             set(capture_live.ALLOWED_METHODS),
-            {"getNetwork", "getLatestLedger", "getVersionInfo", "getLedgers", "getTransactions"},
+            {
+                "getNetwork",
+                "getLatestLedger",
+                "getVersionInfo",
+                "getHealth",
+                "getFeeStats",
+                "getLedgers",
+                "getTransactions",
+            },
         )
         with mock_rpc.MockRpcServer(protocol=30) as server:
             for _method, rpc, _listing in self.METHODS:
