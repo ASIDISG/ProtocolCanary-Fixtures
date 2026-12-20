@@ -79,7 +79,9 @@ returned `AAAAAwAAAAc=` (`u32` 7), the values the Protocol 28 smoke fixture reco
 authoring machine, so these fixtures have not been run through its check; and
 `tools/evidence/capture_live.py` captures RPC fixtures only, so there is no live evidence record for
 them. Their CF-04 records are structural and say only that the files pass repository validation.
-Each fixture is a live-network observation at one endpoint and time, not an offline vector. They
+The Protocol 30 release gate treats them like offline XDR vectors: a structural record is
+required and no live-evidence claim is made for them, while the RPC fixtures still need fresh live
+evidence. Each fixture is a live-network observation at one endpoint and time, not an offline vector. They
 do not verify CAP-specific host behavior, contract execution, resource estimation or any other
 network, and only the stable `Error(<type>, <code>)` form is asserted, never the diagnostic wording.
 Re-observe them with the same method when a release needs fresh evidence.

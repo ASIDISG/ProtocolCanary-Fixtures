@@ -423,6 +423,11 @@ _PROTOCOL30_TESTNET = {
 _PROTOCOL30_LIVE_FRESHNESS = datetime.timedelta(days=30)
 _PROTOCOL30_CAPTURE_WINDOW = datetime.timedelta(minutes=5)
 _PROTOCOL30_PAGED_METHODS = ("get-ledgers", "get-transactions")
+# Surfaces whose release evidence is a structural CF-04 record: offline XDR vectors, and Soroban
+# simulation fixtures, which tools/evidence/capture_live.py cannot capture. A Soroban fixture is a
+# dated live observation recorded in its own header and in docs/protocol-30-live-verification.md,
+# so the structural record states only that the file passed repository validation.
+_PROTOCOL30_STRUCTURAL_SURFACES = ("xdr", "soroban")
 
 
 def _check_protocol30_live_evidence(
@@ -432,12 +437,13 @@ def _check_protocol30_live_evidence(
     records: list[tuple[Path, dict]],
     now: datetime.datetime,
 ) -> None:
-    """Require structural records for offline XDR and live evidence for P30 RPC.
+    """Require structural records for offline XDR and Soroban simulation fixtures and live
+    evidence for P30 RPC.
 
     This validates stored live-capture records; it is not cryptographic proof
-    of an RPC response or of compatibility beyond declared assertions. XDR
-    fixtures have structural CF-04 records, which do not satisfy the live
-    Testnet identity gate.
+    of an RPC response or of compatibility beyond declared assertions. XDR and
+    Soroban fixtures have structural CF-04 records, which do not satisfy the
+    live Testnet identity gate.
     """
     fixtures_by_id = {fixture["id"]: fixture for fixture in registry["fixtures"]}
     expected_live_ids: set[str] = set()
@@ -449,7 +455,7 @@ def _check_protocol30_live_evidence(
             body = tomllib.loads(fixture_path.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
             raise PackError(f"Protocol 30 fixture cannot be parsed: {fixture_path}: {exc}") from None
-        if fixture["surface"] == "xdr":
+        if fixture["surface"] in _PROTOCOL30_STRUCTURAL_SURFACES:
             expected_structural_ids.add(fixture["id"])
             continue
         if fixture["surface"] == "rpc" and body.get("method") in _PROTOCOL30_PAGED_METHODS:
@@ -474,9 +480,11 @@ def _check_protocol30_live_evidence(
         fixture = fixtures_by_id.get(fixture_id)
         if fixture is None:
             raise PackError(f"Protocol 30 unexpected evidence record: {record_path}")
-        if fixture["surface"] == "xdr":
+        if fixture["surface"] in _PROTOCOL30_STRUCTURAL_SURFACES:
             if record["method"] != "structural":
-                raise PackError(f"Protocol 30 XDR fixture requires structural evidence: {record_path}")
+                raise PackError(
+                    f"Protocol 30 {fixture['surface']} fixture requires structural evidence: {record_path}"
+                )
             if record_path.is_symlink() or record_path.relative_to(pack / "evidence").parts != (
                 "records", f"{fixture_id}.json"
             ):
@@ -495,7 +503,7 @@ def _check_protocol30_live_evidence(
     missing_structural = expected_structural_ids - observed_structural_ids
     if missing_structural:
         raise PackError(
-            "Protocol 30 release requires structural records for offline XDR fixtures; missing "
+            "Protocol 30 release requires structural records for offline XDR and Soroban simulation fixtures; missing "
             + ", ".join(sorted(missing_structural))
         )
     if observed_structural_ids - expected_structural_ids:
