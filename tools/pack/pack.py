@@ -133,13 +133,8 @@ def check_version(version: str) -> None:
         )
 
 
-def collect_members(pack: Path) -> tuple[dict[str, bytes], str, int]:
-    """The files of the archive, ``{path: bytes}``, plus digest and protocol.
-
-    Membership is the CF-02 set; ``registry.json`` is generated from it. Any
-    problem the registry generator finds (a link, an unsafe path, a missing
-    payload, two protocols) stops the build.
-    """
+def _scan_and_validate(pack: Path) -> tuple[dict[str, bytes], dict]:
+    """Scan *pack*, build its registry, and validate it against the schema."""
     try:
         scanned = generate.scan_pack(pack)
         registry = generate.build_registry(scanned)
@@ -148,6 +143,23 @@ def collect_members(pack: Path) -> tuple[dict[str, bytes], str, int]:
         raise PackError(str(error)) from None
     except OSError as error:
         raise PackError(f"could not read the pack: {error}") from None
+    return scanned, registry
+
+
+def collect_members(
+    pack: Path,
+    *,
+    scanned: dict[str, bytes] | None = None,
+    registry: dict | None = None,
+) -> tuple[dict[str, bytes], str, int]:
+    """The files of the archive, ``{path: bytes}``, plus digest and protocol.
+
+    Membership is the CF-02 set; ``registry.json`` is generated from it. Any
+    problem the registry generator finds (a link, an unsafe path, a missing
+    payload, two protocols) stops the build.
+    """
+    if scanned is None or registry is None:
+        scanned, registry = _scan_and_validate(pack)
 
     members: dict[str, bytes] = {}
     for fixture in registry["fixtures"]:
@@ -190,7 +202,7 @@ def check_limits(members: dict[str, bytes], directories: list[str]) -> None:
         )
 
 
-def check_verified_evidence(pack: Path) -> None:
+def check_verified_evidence(pack: Path) -> tuple[dict[str, bytes], dict]:
     """Require current CF-04 evidence for every fixture in ``pack``.
 
     Protocol 29 releases require fresh evidence on both Testnet and Futurenet.
@@ -252,6 +264,7 @@ def check_verified_evidence(pack: Path) -> None:
         _check_protocol29_live_evidence(pack, registry, fixture_hashes, records, now)
     elif registry["protocol"] == 30:
         _check_protocol30_live_evidence(pack, registry, fixture_hashes, records, now)
+    return scanned, registry
 
 
 _PROTOCOL29_NETWORKS = {
@@ -295,7 +308,7 @@ def _check_protocol29_live_evidence(
     for fixture in registry["fixtures"]:
         fixture_path = pack / fixture["path"]
         try:
-            parsed = tomllib.loads(fixture_path.read_text(encoding="utf-8"))
+            parsed = tomllib.loads(fixture_path.read_text(encoding="utf-8-sig"))
         except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
             raise PackError(f"could not read Protocol 29 fixture {fixture_path}: {error}") from None
         method = parsed.get("method")
@@ -476,7 +489,7 @@ def _check_protocol30_live_evidence(
     for fixture in registry["fixtures"]:
         fixture_path = pack / fixture["path"]
         try:
-            body = tomllib.loads(fixture_path.read_text(encoding="utf-8"))
+            body = tomllib.loads(fixture_path.read_text(encoding="utf-8-sig"))
         except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
             raise PackError(f"Protocol 30 fixture cannot be parsed: {fixture_path}: {exc}") from None
         if fixture["surface"] in _PROTOCOL30_STRUCTURAL_SURFACES:
@@ -691,10 +704,19 @@ def render_archive(members: dict[str, bytes]) -> bytes:
     return raw.getvalue()
 
 
-def build_archive(pack: Path, output_dir: Path, version: str) -> ArchiveInfo:
+def build_archive(
+    pack: Path,
+    output_dir: Path,
+    version: str,
+    *,
+    scanned: dict[str, bytes] | None = None,
+    registry: dict | None = None,
+) -> ArchiveInfo:
     """Write ``protocolcanary-fixtures-<version>.tar.gz`` into ``output_dir``."""
     check_version(version)
-    members, digest, protocol = collect_members(pack)
+    members, digest, protocol = collect_members(
+        pack, scanned=scanned, registry=registry
+    )
     data = render_archive(members)
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -743,9 +765,17 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
     try:
+        scanned = None
+        registry = None
         if args.verified:
-            check_verified_evidence(args.pack)
-        info = build_archive(args.pack, args.output_dir, args.version)
+            scanned, registry = check_verified_evidence(args.pack)
+        info = build_archive(
+            args.pack,
+            args.output_dir,
+            args.version,
+            scanned=scanned,
+            registry=registry,
+        )
     except PackError as error:
         print(f"error: {error}", file=sys.stderr)
         print("FAILED: no archive written", file=sys.stderr)
