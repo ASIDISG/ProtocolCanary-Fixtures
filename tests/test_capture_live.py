@@ -1499,8 +1499,8 @@ class PagedCaptureTests(unittest.TestCase):
             self.assertEqual(server.requests, [])
 
     def test_capture_method_rejects_duplicate_keys(self) -> None:
-        from http.server import BaseHTTPRequestHandler, HTTPServer
         import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
 
         raw_body = b'{"jsonrpc":"2.0","id":1,"result":{"a":1,"a":2}}'
 

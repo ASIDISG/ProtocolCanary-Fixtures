@@ -289,6 +289,7 @@ class CorpusDocumentationTests(unittest.TestCase):
         """File-vs-directory collisions raise ArchiveError (exit 1), not UnreadableArchive."""
         import io
         import tarfile
+
         from tools.pack import verify_archive
 
         with tempfile.TemporaryDirectory(prefix="canary-collision-") as directory:
@@ -316,6 +317,7 @@ class CorpusDocumentationTests(unittest.TestCase):
         import gzip
         import io
         import tarfile
+
         from tools.pack import verify_archive
 
         with tempfile.TemporaryDirectory(prefix="canary-trunc-") as directory:
