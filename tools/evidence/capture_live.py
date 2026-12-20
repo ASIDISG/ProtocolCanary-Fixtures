@@ -687,6 +687,11 @@ def load_rpc_fixtures(pack: Path) -> list[dict]:
         if not fixture_id:
             raise CaptureError(f"{path} has no usable id")
         method = data.get("method")
+        # getEvents is a Protocol 28 request/response vector that is intentionally
+        # structural-only in the live-capture workflow. Its pagination and event
+        # shape are tested offline by the focused RPC suites.
+        if method == "get-events":
+            continue
         if method not in FIXTURE_METHODS:
             raise CaptureError(
                 f"{fixture_id}: the method {method!r} has no read-only live "
