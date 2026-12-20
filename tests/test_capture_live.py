@@ -944,7 +944,7 @@ class CaptureLiveUnitTests(unittest.TestCase):
 
     def test_a_capture_that_cannot_be_written_is_reported(self) -> None:
         with mock.patch.object(
-            Path, "write_bytes", side_effect=OSError("write failed")
+            capture_live, "write_bytes_atomic", side_effect=OSError("write failed")
         ):
             with self.assertRaises(capture_live.CaptureError) as raised:
                 capture_live.write_documents([(Path("capture.json"), {"a": 1})])
@@ -1489,6 +1489,54 @@ class PagedCaptureTests(unittest.TestCase):
             with self.assertRaisesRegex(capture_live.CaptureError, "takes no parameters"):
                 capture_live.capture_method(server.url, "getNetwork", 1, 5.0, {"x": 1})
             self.assertEqual(server.requests, [])
+
+    def test_capture_method_rejects_duplicate_keys(self) -> None:
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import threading
+
+        raw_body = b'{"jsonrpc":"2.0","id":1,"result":{"a":1,"a":2}}'
+
+        class _Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(raw_body)
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        httpd = HTTPServer(("127.0.0.1", 0), _Handler)
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{httpd.server_address[1]}"
+            with self.assertRaisesRegex(capture_live.CaptureError, "not JSON"):
+                capture_live.capture_method(url, "getNetwork", 1, 5.0)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_blank_verifier_version_raises_capture_error(self) -> None:
+        with mock_rpc.MockRpcServer(protocol=30) as server:
+            for blank in ("", "   "):
+                with self.subTest(version=blank):
+                    with self.assertRaisesRegex(capture_live.CaptureError, "must not be blank"):
+                        capture_live.run(PACK, local_endpoint=server.url, version=blank)
+
+    def test_write_documents_uses_write_bytes_atomic(self) -> None:
+        import tempfile
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir) / "sub" / "doc.json"
+            with mock.patch.object(
+                capture_live, "write_bytes_atomic", wraps=capture_live.write_bytes_atomic
+            ) as spy:
+                written = capture_live.write_documents([(target, {"ok": True})])
+            self.assertEqual(written, [target])
+            self.assertEqual(spy.call_count, 1)
+            self.assertTrue(target.is_file())
 
 
 def page_cursor(capture: dict) -> str:
