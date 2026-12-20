@@ -121,7 +121,7 @@ class EventVectorTests(unittest.TestCase):
         self.assertEqual(support.run_validation({"a.toml": text}).errors, [])
         self.assertEqual(data["method"], "get-events")
         self.assertEqual(data["request"]["xdrFormat"], "base64")
-        self.assertEqual(data["request"]["pagination"]["limit"], 50)
+        self.assertEqual(data["request"]["pagination"]["limit"], 10)
         self.assertGreaterEqual(data["request"]["endLedger"], data["request"]["startLedger"])
 
     def test_it_is_a_get_events_request_with_two_filters(self) -> None:

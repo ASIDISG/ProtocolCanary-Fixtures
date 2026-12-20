@@ -55,11 +55,16 @@ class CaptureLiveTests(unittest.TestCase):
         self.assertEqual(summary.failures, [])
         self.assertEqual(
             sorted(path.name for path in (self.output / "captures").glob("*.json")),
-            ["get-latest-ledger.json", "get-network.json"],
+            [
+                "get-latest-ledger.json",
+                "get-ledgers.p28-rpc-get-ledgers-pagination-xdr-format.json",
+                "get-network.json",
+            ],
         )
         self.assertEqual(
             [path.name for path in self.records()],
             [
+                "p28-rpc-get-ledgers-pagination-xdr-format.live-read-only.json",
                 "p28-rpc-latest-ledger.live-read-only.json",
                 "p28-rpc-network.live-read-only.json",
             ],
@@ -160,7 +165,15 @@ class CaptureLiveTests(unittest.TestCase):
                 local_endpoint=server.url,
                 capture_methods=["getVersionInfo"],
             )
-            self.assertEqual(set(server.requests), set(capture_live.READ_ONLY_METHODS))
+            self.assertEqual(
+                set(server.requests),
+                {
+                    "getNetwork",
+                    "getLatestLedger",
+                    "getLedgers",
+                    "getVersionInfo",
+                },
+            )
         self.assertTrue((self.output / "captures" / "get-version-info.json").is_file())
 
     def test_the_captures_carry_no_credentials(self) -> None:
@@ -870,10 +883,17 @@ class CaptureLiveUnitTests(unittest.TestCase):
         fixtures = capture_live.load_rpc_fixtures(PACK)
         self.assertEqual(
             sorted(fixture["id"] for fixture in fixtures),
-            ["p28-rpc-latest-ledger", "p28-rpc-network"],
+            [
+                "p28-rpc-get-ledgers-pagination-xdr-format",
+                "p28-rpc-latest-ledger",
+                "p28-rpc-network",
+            ],
         )
         for fixture in fixtures:
-            self.assertIn(fixture["live_method"], capture_live.READ_ONLY_METHODS)
+            self.assertIn(
+                fixture["live_method"],
+                set(capture_live.READ_ONLY_METHODS) | set(capture_live.PAGED_METHODS),
+            )
             self.assertRegex(fixture["sha256"], r"^[0-9a-f]{64}$")
 
     # -------------------------------------------------------- the run failures
@@ -976,7 +996,7 @@ class CaptureLiveUnitTests(unittest.TestCase):
                 )
         self.assertEqual(code, 1)
         self.assertIn("FAILED", stderr.getvalue())
-        self.assertIn("Captures: 1", stdout.getvalue())
+        self.assertIn("Captures: 2", stdout.getvalue())
 
     def test_require_matched_fails_when_zero_fixture_checks_executed(self) -> None:
         endpoint = capture_live.Endpoint(
@@ -1014,7 +1034,7 @@ class CaptureLiveUnitTests(unittest.TestCase):
                     ]
                 )
         self.assertEqual(code, 1)
-        self.assertIn("Checks: executed=2 passed=0 failed=2 skipped=0", stdout.getvalue())
+        self.assertIn("Checks: executed=3 passed=0 failed=3 skipped=0", stdout.getvalue())
         self.assertIn("--require-matched", stderr.getvalue())
 
     def test_the_command_prints_the_reasons_a_fixture_did_not_match(self) -> None:

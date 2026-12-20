@@ -20,7 +20,7 @@ startLedger = 4919600
 xdrFormat = "base64"
 
 [request.pagination]
-limit = 50
+limit = 10
 
 [[assert]]
 kind = "field-type"

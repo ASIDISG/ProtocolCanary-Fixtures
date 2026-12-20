@@ -57,7 +57,7 @@ class PaginationBoundaryVectorTests(unittest.TestCase):
         self.assertEqual(support.run_validation({"a.toml": text}).errors, [])
         self.assertEqual(data["method"], "get-ledgers")
         self.assertEqual(data["request"]["xdrFormat"], "base64")
-        self.assertEqual(data["request"]["pagination"]["limit"], 50)
+        self.assertEqual(data["request"]["pagination"]["limit"], 10)
 
     def test_the_four_boundary_vectors_validate_cleanly(self) -> None:
         for method in METHODS:
