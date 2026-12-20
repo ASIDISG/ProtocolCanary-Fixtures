@@ -55,13 +55,22 @@ class CaptureLiveTests(unittest.TestCase):
         self.assertEqual(summary.failures, [])
         self.assertEqual(
             sorted(path.name for path in (self.output / "captures").glob("*.json")),
-            ["get-latest-ledger.json", "get-network.json"],
+            [
+                "get-fee-stats.json",
+                "get-health.json",
+                "get-latest-ledger.json",
+                "get-network.json",
+                "get-version-info.json",
+            ],
         )
         self.assertEqual(
             [path.name for path in self.records()],
             [
+                "p28-rpc-fee-stats.live-read-only.json",
+                "p28-rpc-health.live-read-only.json",
                 "p28-rpc-latest-ledger.live-read-only.json",
                 "p28-rpc-network.live-read-only.json",
+                "p28-rpc-version-info.live-read-only.json",
             ],
         )
 
@@ -870,7 +879,13 @@ class CaptureLiveUnitTests(unittest.TestCase):
         fixtures = capture_live.load_rpc_fixtures(PACK)
         self.assertEqual(
             sorted(fixture["id"] for fixture in fixtures),
-            ["p28-rpc-latest-ledger", "p28-rpc-network"],
+            [
+                "p28-rpc-fee-stats",
+                "p28-rpc-health",
+                "p28-rpc-latest-ledger",
+                "p28-rpc-network",
+                "p28-rpc-version-info",
+            ],
         )
         for fixture in fixtures:
             self.assertIn(fixture["live_method"], capture_live.READ_ONLY_METHODS)
@@ -976,7 +991,7 @@ class CaptureLiveUnitTests(unittest.TestCase):
                 )
         self.assertEqual(code, 1)
         self.assertIn("FAILED", stderr.getvalue())
-        self.assertIn("Captures: 1", stdout.getvalue())
+        self.assertIn("Captures: 4", stdout.getvalue())
 
     def test_require_matched_fails_when_zero_fixture_checks_executed(self) -> None:
         endpoint = capture_live.Endpoint(
@@ -1014,7 +1029,7 @@ class CaptureLiveUnitTests(unittest.TestCase):
                     ]
                 )
         self.assertEqual(code, 1)
-        self.assertIn("Checks: executed=2 passed=0 failed=2 skipped=0", stdout.getvalue())
+        self.assertIn("Checks: executed=5 passed=0 failed=5 skipped=0", stdout.getvalue())
         self.assertIn("--require-matched", stderr.getvalue())
 
     def test_the_command_prints_the_reasons_a_fixture_did_not_match(self) -> None:
