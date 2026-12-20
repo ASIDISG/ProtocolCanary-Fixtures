@@ -25,6 +25,19 @@ network passphrase, and refuses mismatched results. A captured version
 number is evidence only for that endpoint and timestamp. It is not
 proof that Protocol 30's XDR and other features work.
 
+## Health and fee-stats response shapes
+
+The same run checks two response shapes:
+
+| Fixture | Fields proved |
+| --- | --- |
+| `p30-rpc-health-shape` | `status` equals `healthy`; `latestLedger`, `oldestLedger`, `ledgerRetentionWindow` are integers |
+| `p30-rpc-fee-stats-shape` | `sorobanInclusionFee` and `inclusionFee` are objects; `latestLedger` is an integer |
+
+No ledger number, fee value or timestamp is pinned, nothing inside the fee
+distributions is checked, and a matching shape is not Protocol 30
+compatibility.
+
 ## Paged response shapes
 
 The same run checks one bounded page of two more methods:

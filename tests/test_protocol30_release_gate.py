@@ -47,6 +47,15 @@ class Protocol30ReleaseEvidenceTests(unittest.TestCase):
     def test_valid_testnet_evidence_passes(self):
         pack.check_verified_evidence(self.pack_dir)
 
+    def test_health_and_fee_stats_captures_are_checked(self):
+        for name, field in (("get-health", "status"), ("get-fee-stats", "inclusionFee")):
+            path = self.version.with_name(f"{name}.json")
+            original = path.read_bytes()
+            with self.subTest(name=name):
+                self.mutate(path, lambda c, key=field: c["response"]["result"].pop(key))
+                self.assert_rejected("does not match its fixture assertion")
+            path.write_bytes(original)
+
     def test_paged_captures_must_answer_the_fixture_request(self):
         changes = {
             "another cursor": lambda c: c["request"]["params"]["pagination"].update(cursor="1"),
