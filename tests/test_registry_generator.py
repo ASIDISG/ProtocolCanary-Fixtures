@@ -825,13 +825,13 @@ class CommandLineTests(PackCase):
 
     def test_duplicate_required_capabilities_rejected(self) -> None:
         fixture = (
-            'id = "p28-xdr-dup-caps"\n'
-            'surface = "xdr"\n'
-            'category = "valid"\n'
-            'description = "Duplicate capabilities"\n'
-            'protocol = 28\n'
-            'required_capabilities = ["cap-a", "cap-a"]\n'
-        ).encode("utf-8")
+            b'id = "p28-xdr-dup-caps"\n'
+            b'surface = "xdr"\n'
+            b'category = "valid"\n'
+            b'description = "Duplicate capabilities"\n'
+            b'protocol = 28\n'
+            b'required_capabilities = ["cap-a", "cap-a"]\n'
+        )
         with self.assertRaisesRegex(generate.PackError, "must not contain duplicates"):
             generate.build_registry({"xdr/dup.toml": fixture})
 
@@ -839,12 +839,12 @@ class CommandLineTests(PackCase):
         pack = self.make_pack(
             {
                 "xdr/one.toml": (
-                    'id = "p28-xdr-one"\n'
-                    'surface = "xdr"\n'
-                    'category = "valid"\n'
-                    'description = "One fixture"\n'
-                    "protocol = 28\n"
-                ).encode("utf-8")
+                    b'id = "p28-xdr-one"\n'
+                    b'surface = "xdr"\n'
+                    b'category = "valid"\n'
+                    b'description = "One fixture"\n'
+                    b"protocol = 28\n"
+                )
             },
             "protocol-28",
         )
