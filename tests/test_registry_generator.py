@@ -823,6 +823,40 @@ class CommandLineTests(PackCase):
         with self.assertRaisesRegex(generate.PackError, "--protocol must be a positive integer"):
             generate.build_registry({}, allow_empty=True, protocol=-1)
 
+    def test_duplicate_required_capabilities_rejected(self) -> None:
+        fixture = (
+            'id = "p28-xdr-dup-caps"\n'
+            'surface = "xdr"\n'
+            'category = "valid"\n'
+            'description = "Duplicate capabilities"\n'
+            'protocol = 28\n'
+            'required_capabilities = ["cap-a", "cap-a"]\n'
+        ).encode("utf-8")
+        with self.assertRaisesRegex(generate.PackError, "must not contain duplicates"):
+            generate.build_registry({"xdr/dup.toml": fixture})
+
+    def test_main_with_output_scans_pack_once(self) -> None:
+        pack = self.make_pack(
+            {
+                "xdr/one.toml": (
+                    'id = "p28-xdr-one"\n'
+                    'surface = "xdr"\n'
+                    'category = "valid"\n'
+                    'description = "One fixture"\n'
+                    "protocol = 28\n"
+                ).encode("utf-8")
+            },
+            "protocol-28",
+        )
+        output = pack.parent / "out-registry-v1.json"
+        with unittest.mock.patch.object(
+            generate, "scan_pack", wraps=generate.scan_pack
+        ) as mock_scan:
+            code, out, err = self.run_main(str(pack), "--output", str(output))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(mock_scan.call_count, 1)
+        self.assertTrue(output.is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

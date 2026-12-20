@@ -187,7 +187,9 @@ def diff_registries(old: dict, new: dict) -> dict:
                     "surface": before["surface"],
                 }
             )
-        elif before["sha256"] != after["sha256"]:
+        elif before["sha256"] != after["sha256"] or before.get("payloads") != after.get(
+            "payloads"
+        ):
             changed.append(
                 {
                     "id": identifier,
