@@ -95,12 +95,12 @@ fn output_is_deterministic_complete_verifiable_and_seed_free() {
         assert_eq!(corpus["publicKeyBytes"], public_key_bytes);
         assert_eq!(corpus["signatureBytes"], signature_bytes);
         let vectors = corpus["vectors"].as_array().unwrap();
-        assert_eq!(vectors.len(), 8);
+        assert_eq!(vectors.len(), 9);
         let valid = vectors
             .iter()
             .filter(|v| v["expectedValid"] == true)
             .count();
-        assert_eq!(valid, 3);
+        assert_eq!(valid, 4);
         for vector in vectors {
             let hex_len = |key: &str| vector[key].as_str().unwrap().len();
             assert_eq!(hex_len("publicKeyHex"), 2 * public_key_bytes);
