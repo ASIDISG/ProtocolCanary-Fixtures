@@ -323,6 +323,73 @@ class TempFileLocationTest(unittest.TestCase):
         self.assertEqual(_temp_files(self.dir), [])
 
 
+def _windows_error(winerror: int) -> PermissionError:
+    """A PermissionError carrying the Windows error code os.replace would raise."""
+    error = PermissionError(13, "Access is denied")
+    error.winerror = winerror
+    return error
+
+
+class WindowsReplaceRetryTest(unittest.TestCase):
+    """Transient Windows sharing violations are retried; real errors are not."""
+
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmpdir.cleanup)
+        self.dir = self._tmpdir.name
+
+    def test_transient_sharing_violation_is_retried(self) -> None:
+        """A temporary sharing violation does not fail the write."""
+        path = Path(self.dir) / "transient.txt"
+        real_replace = os.replace
+        calls = 0
+
+        def flaky_replace(source, destination) -> None:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise _windows_error(32)
+            real_replace(source, destination)
+
+        with (
+            mock.patch(
+                "tools.common.atomic_write.os.replace", side_effect=flaky_replace
+            ),
+            mock.patch("tools.common.atomic_write.time.sleep") as sleep,
+        ):
+            write_bytes_atomic(path, b"content")
+
+        self.assertEqual(calls, 2)
+        sleep.assert_called_once()
+        self.assertEqual(path.read_bytes(), b"content")
+        self.assertEqual(_temp_files(self.dir), [])
+
+    def test_persistent_sharing_violation_raises_and_cleans_up(self) -> None:
+        """A persistent sharing violation is reported after bounded retries."""
+        path = Path(self.dir) / "persistent.txt"
+        write_bytes_atomic(path, b"original")
+        calls = 0
+
+        def denied_replace(source, destination) -> None:
+            nonlocal calls
+            calls += 1
+            raise _windows_error(5)
+
+        with (
+            mock.patch(
+                "tools.common.atomic_write.os.replace", side_effect=denied_replace
+            ),
+            mock.patch("tools.common.atomic_write.time.sleep") as sleep,
+        ):
+            with self.assertRaises(PermissionError):
+                write_bytes_atomic(path, b"new content")
+
+        self.assertGreater(calls, 1)
+        self.assertEqual(sleep.call_count, calls - 1)
+        self.assertEqual(path.read_bytes(), b"original")
+        self.assertEqual(_temp_files(self.dir), [])
+
+
 class ToolOutputConsistencyTest(unittest.TestCase):
     """Integration: verify the three tools still produce identical output."""
 
@@ -449,7 +516,7 @@ class BaselineHashTest(unittest.TestCase):
     added the signature-count, time-bounds, fee-bump muxed-source and CAP-0085
     ExternalRef fixtures (issues #533, #535, #536, #537), and for the Protocol 30
     CAP-88 and Protocol 28 AccountEntry, signer and trustline boundary fixtures
-    (issues #517, #524, #525, #527): a content change
+    (issues #517, #524, #525, #527), and for the Protocol 28 StellarValue padding and signature fixtures (issue #727), and for the Protocol 28 SCV_ERROR variant fixtures (issue #726): a content change
     legitimately moves every pinned hash,
     while the property being pinned stays the same -- the atomic write
     reproduces whatever bytes the tools produce.
@@ -474,11 +541,11 @@ class BaselineHashTest(unittest.TestCase):
     # across the whole matrix).
     BASELINE = {
         "tar-stream":
-            "181e89a0f622df1dfea73b6672930ffa469b6d536610b9de465fe20ea91007a2",
+            "84b30570e648c38575b7542fd9d93972329a1d550f8fb1ef28196fb5271b958e",
         "registry-v1.json":
-            "19ee9408fba8fdd4a24e6ecb623b94d2128aad31ebdd3e350708a67ce0131930",
+            "2ce30be2bcbd0d7dc9727722e62bd7ec189c7f4d27bb454d086dfe7fd5dba497",
         "pack-digest":
-            "sha256:2cbe66079997a5f7679a07c488296a159aac5703e71de0d327353bb37b4f026a",
+            "sha256:0ca7c0fb344fb5dbf865739343bd760861764501fd9362e83b2bdc581847050b",
     }
 
     def setUp(self) -> None:
