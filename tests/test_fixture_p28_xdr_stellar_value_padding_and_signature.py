@@ -52,7 +52,7 @@ class StellarValuePaddingAndSignatureTests(unittest.TestCase):
         _data, _text, raw = load(PADDING)
         self.assertEqual(len(raw), len(source))
         self.assertEqual(source[44:52], (1).to_bytes(4, "big") + b"\xb1\x00\x00\x00")
-        self.assertEqual([i for i, (a, b) in enumerate(zip(source, raw)) if a != b], [49])
+        self.assertEqual([i for i, (a, b) in enumerate(zip(source, raw, strict=True)) if a != b], [49])
         self.assertEqual(raw[49], 0x01)
 
     def test_signature_is_a_length_mutation_of_the_signed_roundtrip(self) -> None:
