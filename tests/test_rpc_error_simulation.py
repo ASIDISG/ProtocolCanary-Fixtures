@@ -43,8 +43,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import rpc_vector_support as support  # noqa: E402
 import mock_rpc  # noqa: E402
+import rpc_vector_support as support  # noqa: E402
 
 capture_live = support.capture_live
 jsonschema_lite = support.load_tool(
