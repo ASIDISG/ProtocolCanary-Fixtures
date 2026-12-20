@@ -10,9 +10,10 @@ references the capture it was made from.
 What it does:
 
 * calls only the read-only methods CF-04 section 8 names
-  (``getNetwork``, ``getLatestLedger``, ``getVersionInfo``) and the two paged
-  reads ``getLedgers`` and ``getTransactions`` -- a name that is not on that
-  list is refused before a request is made, so a write call
+  (``getNetwork``, ``getLatestLedger``, ``getVersionInfo``, ``getHealth``,
+  ``getFeeStats``) and the two paged reads ``getLedgers`` and
+  ``getTransactions`` -- a name that is not on that list is refused before a
+  request is made, so a write call
   (``submitTransaction`` and friends) cannot be configured, by accident or on
   purpose;
 * sends parameters only for the two paged reads, only from the fixture's own
@@ -88,11 +89,19 @@ from tools.validate import validate
 VERIFIER_NAME = "protocolcanary-fixtures-capture-live"
 
 # The complete set of JSON-RPC methods this tool may ever call: the read-only
-# methods CF-04 section 8 names. Nothing else is called -- a method that is
-# not in this tuple is refused before a request is made, so a write call can
-# never be configured. The committed corpus in
-# protocol-29/evidence/testnet/ holds exactly these three calls.
-READ_ONLY_METHODS = ("getNetwork", "getLatestLedger", "getVersionInfo")
+# methods CF-04 section 8 names, plus getHealth and getFeeStats, which the
+# Stellar RPC reference defines as parameterless reads. Nothing else is called
+# -- a method that is not in this tuple is refused before a request is made, so
+# a write call can never be configured.
+# https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getHealth
+# https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getFeeStats
+READ_ONLY_METHODS = (
+    "getNetwork",
+    "getLatestLedger",
+    "getVersionInfo",
+    "getHealth",
+    "getFeeStats",
+)
 
 # The paged read-only methods, and the result field that lists a page's
 # records. They need parameters, so they are called only for a fixture that
@@ -122,6 +131,8 @@ FIXTURE_METHODS = {
     "get-network": "getNetwork",
     "get-latest-ledger": "getLatestLedger",
     "get-version-info": "getVersionInfo",
+    "get-health": "getHealth",
+    "get-fee-stats": "getFeeStats",
     "get-ledgers": "getLedgers",
     "get-transactions": "getTransactions",
 }
@@ -133,6 +144,8 @@ CAPTURE_FILE_NAMES = {
     "getNetwork": "get-network",
     "getLatestLedger": "get-latest-ledger",
     "getVersionInfo": "get-version-info",
+    "getHealth": "get-health",
+    "getFeeStats": "get-fee-stats",
     "getLedgers": "get-ledgers",
     "getTransactions": "get-transactions",
 }
@@ -690,6 +703,10 @@ def load_rpc_fixtures(pack: Path) -> list[dict]:
                     f"{fixture_id}: the request is refused before any call: "
                     + "; ".join(problems)
                 )
+        elif data.get("request"):
+            # The other methods are called without parameters; a fixture that
+            # asks for some would be checked against a different request.
+            raise CaptureError(f"{fixture_id}: {method} takes no [request] parameters")
         fixtures.append(
             {
                 "id": fixture_id,
