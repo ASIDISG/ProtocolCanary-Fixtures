@@ -118,6 +118,18 @@ class VerificationSchemaTest(unittest.TestCase):
         with self.assertRaises(_VIOLATION):
             check_record(record)
 
+    def test_live_null_network_fails(self) -> None:
+        record = copy.deepcopy(LIVE_RECORD)
+        record["network"] = None
+        with self.assertRaises(_VIOLATION):
+            check_record(record)
+
+    def test_live_null_endpoint_host_fails(self) -> None:
+        record = copy.deepcopy(LIVE_RECORD)
+        record["endpointHost"] = None
+        with self.assertRaises(_VIOLATION):
+            check_record(record)
+
     def test_non_utc_and_malformed_checked_at_fail(self) -> None:
         for bad in (
             "2026-10-10",
