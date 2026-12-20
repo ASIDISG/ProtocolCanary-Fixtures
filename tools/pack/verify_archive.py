@@ -219,6 +219,15 @@ def extract_safely(archive: Path, destination: Path) -> int:
                     raise ArchiveError(
                         f"{name!r} collides with an existing file or directory"
                     ) from None
+                except PermissionError:
+                    # Windows reports opening a directory as PermissionError
+                    # rather than IsADirectoryError; only a real directory is a
+                    # collision, any other permission failure stays unreadable.
+                    if target.is_dir():
+                        raise ArchiveError(
+                            f"{name!r} collides with an existing file or directory"
+                        ) from None
+                    raise
                 os.chmod(target, 0o644)
                 written += 1
     except ArchiveError:
