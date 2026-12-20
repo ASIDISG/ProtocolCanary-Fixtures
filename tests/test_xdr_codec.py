@@ -396,10 +396,11 @@ class TransactionEnvelopeCodecTests(unittest.TestCase):
         self.assertIn("discriminant", str(caught.exception))
 
     def test_unsupported_operation_arm_rejected(self) -> None:
-        # OperationType 5 is SET_OPTIONS, still unsupported by this codec.
+        # OperationType 27 is the first value past RESTORE_FOOTPRINT (26), which the
+        # pinned Stellar-transaction.x does not define; the codec must refuse it.
         raw = self._fixture_bytes("p28-xdr-transaction-envelope-v0-roundtrip.toml")
         mutated = bytearray(raw)
-        mutated[80:84] = (5).to_bytes(4, "big")
+        mutated[80:84] = (27).to_bytes(4, "big")
         with self.assertRaises(xdr_codec.XdrCodecError) as caught:
             xdr_codec.decode_xdr("TransactionEnvelope", bytes(mutated))
         self.assertIn("unsupported OperationType arm", str(caught.exception))
