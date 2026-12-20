@@ -76,7 +76,7 @@ class ScErrorVariantFixtureTests(unittest.TestCase):
         _data, _text, raw = load(PREFIX + "type-out-of-range")
         self.assertEqual(words(raw), [scval_xdr.SCV_ERROR, scval_xdr.SCE_AUTH + 1, 0])
         valid = scval_xdr.encode(("error", {"type": "contract", "code": 0}))
-        self.assertEqual([i for i, (a, b) in enumerate(zip(words(valid), words(raw))) if a != b], [1])
+        self.assertEqual([i for i, (a, b) in enumerate(zip(words(valid), words(raw), strict=True)) if a != b], [1])
         with self.assertRaisesRegex(scval_xdr.XdrDecodeError, "SCErrorType"):
             scval_xdr.decode(raw)
 
@@ -86,7 +86,7 @@ class ScErrorVariantFixtureTests(unittest.TestCase):
             words(raw), [scval_xdr.SCV_ERROR, scval_xdr.SCE_WASM_VM, scval_xdr.SC_ERROR_CODE_MAX + 1]
         )
         _d, _t, source = load(PREFIX + "wasm-vm-index-bounds")
-        self.assertEqual([i for i, (a, b) in enumerate(zip(words(source), words(raw))) if a != b], [2])
+        self.assertEqual([i for i, (a, b) in enumerate(zip(words(source), words(raw), strict=True)) if a != b], [2])
         with self.assertRaisesRegex(scval_xdr.XdrDecodeError, "SCErrorCode"):
             scval_xdr.decode(raw)
 
