@@ -60,7 +60,7 @@ jobs:
         # matches describes an earlier version of the fixture and has to be
         # regenerated: `python3 tools/evidence/record_structural.py
         # protocol-28`.
-        run: python3 tools/validate/validate.py --evidence protocol-28/evidence/records
+        run: python3 tools/validate/validate.py --evidence protocol-28/evidence/records --evidence protocol-30/evidence/records
 
       - name: Generated registries are deterministic and match their packs
         # Both outputs stay under the runner's temporary directory. The
@@ -151,7 +151,7 @@ jobs:
         # matches describes an earlier version of the fixture and has to be
         # regenerated: `python3 tools/evidence/record_structural.py
         # protocol-28`.
-        run: python3 tools/validate/validate.py --evidence protocol-28/evidence/records
+        run: python3 tools/validate/validate.py --evidence protocol-28/evidence/records --evidence protocol-30/evidence/records
 
       - name: Generated registries are deterministic and match their packs
         run: python3 tools/registry/check_all.py protocol-28 protocol-29 protocol-30
